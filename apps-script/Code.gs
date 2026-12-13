@@ -6,7 +6,7 @@
 // Setup: run createKeys() once, then Deploy > Web app (Execute as: Me, Who has access: Anyone).
 // Each person has their own key; the server decides who made a change from the key used.
 // Lost or exposed phone: run rotateDylanKey() or rotateLinaKey(); the other phone keeps working.
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const MAX_BODY = 100 * 1024;          // reject requests over 100 KB before parsing
 const MAX_FUTURE_MS = 60 * 1000;      // a phone clock may run at most 60 s ahead
 const ID_RE = /^[a-z0-9-]{1,40}$/;
@@ -69,15 +69,17 @@ function handle_(req) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { ok: false, error: 'busy' };
   try {
-    if (req.action === 'pull') return pull_();
     ensureSheets_();
+    fixIds_();
+    const include = Array.isArray(req.include) && req.include.indexOf('TripItems') >= 0;
+    if (req.action === 'pull') return pull_(include);
     const results = req.changes.map(c => {
       try { return applyOne_(c, person); } catch (err) {
         if (!err.isBad) console.error(err);
         return { id: c && c.id, ok: false, error: err.isBad ? err.message : 'internal error' };
       }
     });
-    return { ok: true, results: results, data: pull_().data };
+    return { ok: true, results: results, data: pull_(include).data, serverTime: Date.now() };
   } finally {
     lock.releaseLock();
   }
@@ -138,13 +140,17 @@ function finishTrip_(c, ts) {
   const trips = table_('Trips');
   if (findRow_(trips, 'trip', trip.id) >= 0) return { id: c.id, ok: true, duplicate: true };
   const store = str_(trip.store || '', 40);
-  const lines = trip.lines.map(l => {
-    if (!l || !ID_RE.test(l.itemId || '')) throw bad_('bad item id');
-    return {
-    date: trip.date, trip: trip.id, item_id: l.itemId, bought: bool_(!!l.bought),
-    price: num_(l.price, 9999), qty: num_(l.qty, 999),
-    unit: l.unit ? ITEM_FIELDS.unit[1](l.unit) : '', store: store, by: c.by, note: str_(l.note, 200)
-    };
+  // One odd line never costs the whole trip: bad ids are skipped, bad numbers or units are left blank.
+  let skipped = 0;
+  const soft = (fn, v) => { try { return fn(v); } catch (e) { return ''; } };
+  const lines = [];
+  trip.lines.forEach(l => {
+    if (!l || !ID_RE.test(l.itemId || '')) { skipped++; return; }
+    lines.push({
+      date: trip.date, trip: trip.id, item_id: l.itemId, bought: l.bought === true,
+      price: soft(v => num_(v, 9999), l.price), qty: soft(v => num_(v, 999), l.qty),
+      unit: UNITS.indexOf(l.unit) >= 0 ? l.unit : '', store: store, by: c.by, note: soft(v => str_(v, 200), l.note)
+    });
   });
   const total = lines.reduce((s, l) => s + (typeof l.price === 'number' ? l.price : 0), 0);
   appendRecords_(table_('TripItems'), lines);
@@ -160,7 +166,7 @@ function finishTrip_(c, ts) {
     const r = findRow_(items, 'id', l.item_id);
     if (r >= 0) setField_(items, r, 'need', false, ts, c.by);
   });
-  return { id: c.id, ok: true, total: total };
+  return { id: c.id, ok: true, total: Math.round(total * 100) / 100, skipped: skipped };
 }
 
 // ---------- sheet helpers ----------
@@ -212,17 +218,46 @@ function ensureSheets_() {
     const lastCol = Math.max(sh.getLastColumn(), 1);
     const head = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
     const missing = SHEETS[name].filter(h => head.indexOf(h) < 0);
-    if (missing.length) sh.getRange(1, head.filter(String).length + 1, 1, missing.length).setValues([missing]);
+    let last = head.length; while (last > 0 && !head[last - 1]) last--;
+    if (missing.length) sh.getRange(1, last + 1, 1, missing.length).setValues([missing]);
   });
 }
 
-function pull_() {
+// Rows typed into the sheet by hand may have no id (or a bad or repeated one) or no sort: fill them in.
+function fixIds_() {
+  const t = table_('Items');
+  const seen = {};
+  let maxSort = 0;
+  t.values.slice(1).forEach(r => { const s = Number(r[t.col.sort]); if (s > maxSort) maxSort = s; });
+  for (let r = 1; r < t.values.length; r++) {
+    const name = String(t.values[r][t.col.item] || '').trim();
+    let id = String(t.values[r][t.col.id] || '');
+    if (!name && !id) continue;
+    if (!ID_RE.test(id) || seen[id]) {
+      const base = (name || 'item').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'item';
+      do { id = base + '-' + Math.random().toString(36).slice(2, 6); } while (seen[id]);
+      t.sh.getRange(r + 1, t.col.id + 1).setValue(id);
+      t.values[r][t.col.id] = id;
+    }
+    seen[id] = true;
+    const sv = t.values[r][t.col.sort];
+    if (sv === '' || sv === null || !isFinite(Number(sv))) { // keep hand-typed rows in order, after the rest
+      maxSort += 1; t.sh.getRange(r + 1, t.col.sort + 1).setValue(maxSort); t.values[r][t.col.sort] = maxSort;
+    }
+  }
+}
+
+// TripItems grows every trip, so it is only sent when asked for (the Prices tab will ask).
+function pull_(includeTripItems) {
   const data = {};
+  const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
   Object.keys(SHEETS).forEach(name => {
+    if (name === 'TripItems' && !includeTripItems) return;
     const t = table_(name);
     data[name] = t.values.slice(1).filter(r => r.some(v => v !== '' && v !== null)).map(r => {
       const o = {};
-      t.head.forEach((h, i) => { if (h && h !== '_ts') o[h] = out_(r[i]); });
+      t.head.forEach((h, i) => { if (h && h !== '_ts') o[h] = out_(r[i], h, tz); });
       return o;
     });
   });
@@ -246,12 +281,8 @@ function bool_(v) {
   if (typeof v !== 'boolean') throw bad_('bad boolean');
   return v;
 }
-function out_(v) {
-  if (v instanceof Date) {
-    const tz = Session.getScriptTimeZone();
-    const isMidnight = v.getHours() === 0 && v.getMinutes() === 0 && v.getSeconds() === 0;
-    return Utilities.formatDate(v, tz, isMidnight ? 'yyyy-MM-dd' : "yyyy-MM-dd'T'HH:mm:ss");
-  }
+function out_(v, col, tz) {
+  if (v instanceof Date) return Utilities.formatDate(v, tz, col === 'date' ? 'yyyy-MM-dd' : "yyyy-MM-dd'T'HH:mm:ss");
   return v;
 }
 function json_(o) {

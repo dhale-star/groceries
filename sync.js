@@ -2,7 +2,7 @@
 // Store: talks to the Apps Script backend. Keeps the last copy of the sheet plus a queue of
 // changes that haven't reached Google yet, so the app works with no signal and catches up later.
 const Store = (() => {
-  const K = { cfg: 'gro.cfg', data: 'gro.data', queue: 'gro.queue', offset: 'gro.offset', synced: 'gro.synced' };
+  const K = { cfg: 'gro.cfg', data: 'gro.data', queue: 'gro.queue', offset: 'gro.offset', synced: 'gro.synced', trip: 'gro.trip' };
   const URL_RE = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]{20,}\/exec$/;
   const FIELD_COL = { name: 'item' }; // app field -> sheet column when they differ
   const listeners = new Set();
@@ -42,6 +42,7 @@ const Store = (() => {
   function view() {
     if (!server) return null;
     const items = server.Items.map(i => Object.assign({}, i));
+    const trips = (server.Trips || []).slice();
     const byId = new Map(items.map(i => [i.id, i]));
     for (const c of queue) {
       if (c.type === 'set') {
@@ -52,9 +53,14 @@ const Store = (() => {
           qty: c.item.qty ?? '', unit: c.item.unit || '', typical: c.item.typical ?? '', best: c.item.best ?? '',
           note: c.item.note || '', sort: 1e9 + items.length, archived: !!c.item.archived, pending: true };
         items.push(it); byId.set(it.id, it);
+      } else if (c.type === 'finishTrip' && !trips.some(t => t.trip === c.trip.id)) {
+        // what the server will do: switch off what was bought, record the trip
+        c.trip.lines.forEach(l => { const it = byId.get(l.itemId); if (it && l.bought) it.need = false; });
+        const total = c.trip.lines.reduce((s, l) => s + (typeof l.price === 'number' ? l.price : 0), 0);
+        trips.push({ trip: c.trip.id, date: c.trip.date, store: c.trip.store, total: Math.round(total * 100) / 100, items: c.trip.lines.length, pending: true });
       }
     }
-    return { items, stores: server.Stores || [], trips: server.Trips || [], tripItems: server.TripItems || [] };
+    return { items, stores: server.Stores || [], trips, tripItems: server.TripItems || [] };
   }
 
   function change(c) {

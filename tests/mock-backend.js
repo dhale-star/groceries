@@ -2,7 +2,8 @@
 // Usage: node tests/mock-backend.js <items.json> [port]
 // POST /exec -> doPost, GET /state -> raw sheet rows, POST /keys -> { Dylan, Lina }
 const fs = require('fs'), vm = require('vm'), http = require('http'), path = require('path'), crypto = require('crypto');
-const items = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const items = Array.isArray(input) ? input : input.Items;
 const port = Number(process.argv[3] || 8788);
 
 function makeSheet(rows) {
@@ -23,9 +24,10 @@ const sheets = {
   Trips: makeSheet([['trip', 'date', 'store', 'total', 'items', 'by']]),
   Stores: makeSheet([['store', 'default'], ['Maxi', true]])
 };
+if (!Array.isArray(input)) ['TripItems', 'Trips', 'Stores'].forEach(n => { if (input[n]) sheets[n] = makeSheet(input[n]); });
 const props = {}, cache = {};
 const ctx = {
-  SpreadsheetApp: { getActive: () => ({ getSheetByName: n => sheets[n] || null, insertSheet: n => (sheets[n] = makeSheet([[]])) }) },
+  SpreadsheetApp: { getActive: () => ({ getSheetByName: n => sheets[n] || null, insertSheet: n => (sheets[n] = makeSheet([[]])), getSpreadsheetTimeZone: () => 'America/Toronto' }) },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, getProperties: () => ({ ...props }), setProperty: (k, v) => { props[k] = v; } }) },
   CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },

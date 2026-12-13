@@ -28,7 +28,10 @@ this site is just the app. Works offline in the store and syncs when there's sig
 Open the bad commit on GitHub and use Revert, or re-upload the previous files. The sheet keeps its own version history (File > Version history).
 
 ## Tests
+`<items.json>` is the Items tab exported as rows (kept out of this repo).
 ```
-node tests/mock-backend.js <items.json>      # runs the real Code.gs on a fake sheet
-python tests/test_app.py <items.json>        # full app test in headless Chromium (needs playwright)
+node tests/test_backend.js apps-script/Code.gs <items.json>   # backend rules, security and edge cases
+python tests/test_app.py <items.json>                         # full app in headless Chromium (needs playwright)
+node tests/simulate.js <items.json> [seed] [state.json]       # 6 months of two phones shopping, end to end
+node tests/mock-backend.js <items.json|state.json>            # real Code.gs on a fake sheet, for manual testing
 ```

@@ -4,11 +4,32 @@ Versions follow MAJOR.MINOR.PATCH. The app version lives in two places that must
 `APP_VERSION` in `app.js` and `VERSION` in `sw.js`. The backend has its own `VERSION` in `apps-script/Code.gs`.
 Each release gets a commit message starting with the version (e.g. `app 1.1.0: shopping mode`) and a GitHub tag.
 
+## App 1.1.0 (2026-12-13)
+- Shopping mode (Shop tab): needed items by aisle, in-cart checks, price per item, running total and progress
+- Typing a price ticks the item; tags show "Best price or better", "Below typical" or "Above typical" (per-item prices only)
+- Store picker (defaults to Maxi; "Other store…" adds one); quick-add for things not on the list
+- Finish trip: saves prices and total to the sheet, switches off what was bought, keeps the rest on the list,
+  and asks whether to keep items added during the trip; works offline and syncs later
+- An open trip survives closing the app; Discard trip leaves the list unchanged
+- "+" moved to the header so it no longer covers switches; List/Shop tab bar with a needed-count badge
+- Search matches item names and notes only (not aisle names)
+- Review fixes: prices over $999 or unreadable show "Check this price" and are left out; only known units are sent;
+  rows typed into the sheet without a sort no longer jump to the top; store picker isn't rebuilt while open;
+  editing an item whose sheet note or name is a number no longer resends unchanged fields
+- Offline cache always downloads fresh files on update (bypasses the browser's 10-minute cache)
+
 ## App 1.0.0 (2026-12-12)
 - List grouped by aisle with on/off switches, search (names and notes), All / Needed filters
 - Add item (+), edit, remove and restore; adding an existing name switches it on instead of duplicating
 - Offline queue with sync on open, every 30 s, and on reconnect; status pill
 - One-time setup per phone (web app link + personal key); disconnect in Settings
+
+## Backend 1.2.0 (2026-12-13)
+- A trip is never lost to one odd line: bad item ids are skipped, bad prices, quantities or units are left blank
+- Rows typed into the sheet by hand get an id and a sort number automatically (missing, invalid or repeated ids)
+- Pull leaves out TripItems unless asked (keeps every sync small: ~22 KB after 6 months instead of ~140 KB)
+- Dates read back in the spreadsheet's own time zone, by column; new header columns go after the last real one
+- Apply replies include server time, so phone clocks stay corrected
 
 ## Backend 1.1.0 (2026-12-12)
 - Separate keys for Dylan and Lina; the key decides who made a change
