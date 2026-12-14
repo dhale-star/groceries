@@ -1,7 +1,7 @@
 'use strict';
 // Groceries app UI. All text from the sheet is inserted as text (never as HTML).
 (() => {
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.2.1';
   const UNITS = [['', 'None'], ['each', 'Each'], ['lb', 'lb'], ['100 g', '100 g'], ['100 ml', '100 ml']];
   const TRIP_KEY = 'gro.trip';
   const root = document.getElementById('app');
@@ -168,8 +168,11 @@
     const items = v ? v.items : [];
     const needed = items.filter(i => isOn(i.need) && !isOn(i.archived));
     let est = 0, unknown = false;
+    const stats = v ? v.priceStats : {};
     needed.forEach(i => {
-      if (isNum(i.typical) && (!i.unit || i.unit === 'each')) est += Number(i.typical) * (isNum(i.qty) && Number(i.qty) > 0 ? Number(i.qty) : 1);
+      const each = !i.unit || i.unit === 'each';
+      const p = isNum(i.typical) ? Number(i.typical) : (stats[i.id] && stats[i.id].lastPrice);
+      if (each && p) est += p * (isNum(i.qty) && Number(i.qty) > 0 ? Number(i.qty) : 1);
       else unknown = true;
     });
     els.count.textContent = needed.length + ' needed' + (needed.length ? ' · est. ' + money(est) + (unknown ? '+' : '') : '');
@@ -210,9 +213,9 @@
     const out = [];
     aisleOrder(v.items).forEach(a => {
       const rows = active.filter(i => aisleOf(i) === a).sort(bySort);
-      if (rows.length) out.push(h('section', { class: 'group' }, h('h2', { text: a }), h('div', { class: 'card' }, rows.map(row))));
+      if (rows.length) out.push(h('section', { class: 'group' }, h('h2', { text: a }), h('div', { class: 'card' }, rows.map(i => row(i, v.priceStats)))));
     });
-    if (removed.length) out.push(h('section', { class: 'group' }, h('h2', { text: 'Removed from list' }), h('div', { class: 'card' }, removed.sort(bySort).map(row))));
+    if (removed.length) out.push(h('section', { class: 'group' }, h('h2', { text: 'Removed from list' }), h('div', { class: 'card' }, removed.sort(bySort).map(i => row(i, v.priceStats)))));
     if (!out.length) {
       out.push(h('div', { class: 'empty' },
         h('p', { text: q ? 'Nothing matches “' + ui.q.trim() + '”.' : (ui.filter === 'need' ? 'Nothing needed right now.' : 'Your list is empty.') }),
@@ -221,19 +224,20 @@
     els.list.replaceChildren(...out);
   }
 
-  function subText(i) {
+  function subText(i, st) {
     const parts = [];
     if (isNum(i.qty)) parts.push('Qty ' + Number(i.qty));
     const u = unitSuffix(i.unit);
     if (isNum(i.typical)) parts.push(money(i.typical) + u + (isNum(i.best) ? ' · best ' + money(i.best) + u : ''));
     else if (isNum(i.best)) parts.push('best ' + money(i.best) + u);
+    if (st && st.lastPrice) parts.push('last paid ' + money(st.lastPrice));
     if (i.note) parts.push(String(i.note));
     return parts.join(' · ');
   }
 
-  function row(i) {
+  function row(i, stats) {
     const archived = isOn(i.archived), on = isOn(i.need);
-    const sub = subText(i);
+    const sub = subText(i, stats && stats[i.id]);
     const ctrl = archived
       ? h('button', { type: 'button', class: 'pill', text: 'Restore', onclick: () => { Store.change({ type: 'set', itemId: i.id, field: 'archived', value: false }); toast('Restored ' + i.item); } })
       : h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Need ' + i.item,
@@ -479,6 +483,12 @@
           unit: UNITS.some(u => u[0] === l.item.unit) ? l.item.unit : '',
           unitPrice: l.unitPrice == null ? '' : l.unitPrice, priceUnit: l.unitPrice == null ? '' : l.priceUnit })) } });
       added.forEach(i => { if (!keep[i.id]) Store.change({ type: 'set', itemId: i.id, field: 'archived', value: true }); });
+      bought.forEach(l => {
+        const it = l.item;
+        if (l.price == null || (it.unit && it.unit !== 'each')) return;
+        if (!isNum(it.typical)) Store.change({ type: 'set', itemId: it.id, field: 'typical', value: l.price });
+        else if (isNum(it.best) ? l.price < Number(it.best) : l.price < Number(it.typical)) Store.change({ type: 'set', itemId: it.id, field: 'best', value: l.price });
+      });
       trip = null; saveTrip(); ui.expanded.clear(); closeSheet();
       toast('Trip saved · ' + money(r === '' ? total : r));
       showTab('list');

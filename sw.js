@@ -1,6 +1,6 @@
 // Service worker: keeps the app itself available offline.
 // Bump VERSION on every release so phones pick up the new files.
-const VERSION = 'v1.2.0';
+const VERSION = 'v1.2.1';
 const CACHE = 'groceries-' + VERSION;
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'sync.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];

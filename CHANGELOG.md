@@ -4,6 +4,14 @@ Versions follow MAJOR.MINOR.PATCH. The app version lives in two places that must
 `APP_VERSION` in `app.js` and `VERSION` in `sw.js`. The backend has its own `VERSION` in `apps-script/Code.gs`.
 Each release gets a commit message starting with the version (e.g. `app 1.1.0: shopping mode`) and a GitHub tag.
 
+## App 1.2.1 (2026-12-13)
+- List rows show "last paid $X" from your trip history
+- After a trip, an item with no typical price gets the price you paid as its typical; paying less than the item's
+  best (or less than typical when there's no best) records the new best. Your own typical prices are never overwritten.
+  Applies to items priced per item (not per lb / 100 g / 100 ml)
+- The List's estimate uses the last price paid when an item has no typical price
+- No backend change (still 1.3.0)
+
 ## App 1.2.0 (2026-12-13)
 - Shopping list order: items with no aisle come first; ticked items move to an "In cart" section at the bottom
   (when you tap the circle, or once you leave the price field, never while typing or with a finger on the screen)

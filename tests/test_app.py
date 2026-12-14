@@ -209,6 +209,9 @@ try:
       check(rows['valerie-greek-yogurt']['need'] is True, 'not bought stays on')
       cand = [v for v in rows.values() if v['item'] == 'Birthday candles'][0]
       check(cand['archived'] is True, 'one-off not kept')
+      check(rows['hummus']['typical'] == 7.29 and rows['hummus']['best'] == 6.99, 'paid less than typical with no best: becomes best %r' % rows['hummus'])
+      check(rows['eggs-30-pack']['typical'] == 10.19 and rows['eggs-30-pack']['best'] == 7.49, 'paying the best price changes nothing')
+      check(cand['typical'] == 3, 'first price paid fills a blank typical')
       e = [r for r in ti if r['item_id'] == 'eggs-30-pack'][0]
       check(e['bought'] is True and e['price'] == 7.49 and e['qty'] == 2 and e['line_total'] == 14.98 and e['unit_price'] == 0.25 and e['price_unit'] == 'each', 'eggs line %r' % e)
       vy = [r for r in ti if r['item_id'] == 'valerie-greek-yogurt'][0]; check(vy['bought'] is False and vy['price'] == '' and vy['line_total'] == '', 'unbought line %r' % vy)
@@ -225,14 +228,21 @@ try:
       page.fill('[aria-label="Unit price for Eggs (30 pack)"]', '0.24'); expect(page.locator('.details .tag')).to_have_text('Best unit price yet')
       page.fill('[aria-label="Unit price for Eggs (30 pack)"]', '0.30'); expect(page.locator('.details .tag')).to_have_text('Pricier than last time'); ok += 1
       page.fill('[aria-label="Price per item for Eggs (30 pack)"]', '8.99')
+      page.fill('#shop-quick', 'Cocoa powder'); page.click('.quickadd >> text=Add')
+      page.fill('[aria-label="Price per item for Cocoa powder"]', '5.50')
       page.click('#shop-store'); page.select_option('#shop-store', '__new'); page.fill('#shop-newstore', 'Costco'); page.press('#shop-newstore', 'Enter')
       page.click('.finish'); page.click('text=Save trip')
       expect(page.locator('.status:visible')).to_contain_text('Offline')
       check(page.get_by_role('switch', name='Need Carrot').get_attribute('aria-checked') == 'false', 'switched off locally while offline')
       offline['on'] = False; page.click('.status:visible'); expect(page.locator('.status:visible')).to_have_text('Synced')
       st = get('/state')['sheets']; t2 = dict(zip(st['Trips'][0], st['Trips'][2]))
-      check(len(st['Trips']) == 3 and t2['store'] == 'Costco' and t2['total'] == 11.09 and t2['receipt_total'] == '', 'offline trip synced %r' % t2)
+      check(len(st['Trips']) == 3 and t2['store'] == 'Costco' and t2['total'] == 16.59 and t2['receipt_total'] == '', 'offline trip synced %r' % t2)
       check(any(r[0] == 'Costco' for r in st['Stores']), 'new store saved')
+      rows = items_rows(); cocoa = [v for v in rows.values() if v['item'] == 'Cocoa powder'][0]
+      check(cocoa['typical'] == 5.5 and cocoa['archived'] is not True, 'new item kept with its price as typical %r' % cocoa)
+      check(rows['eggs-30-pack']['best'] == 7.49, 'paying more never changes best')
+      page.fill('input[type=search]', 'cocoa'); expect(page.locator('.row .meta', has_text='last paid $5.50')).to_be_visible()
+      page.fill('input[type=search]', 'eggs (30'); expect(page.locator('.row .meta', has_text='last paid $8.99')).to_be_visible(); page.fill('input[type=search]', '')
 
       # --- settings + disconnect ---
       page.click('[aria-label=Settings]'); expect(page.locator('.facts')).to_contain_text('Connected')
