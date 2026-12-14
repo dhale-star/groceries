@@ -48,6 +48,7 @@ http.createServer((req, res) => {
     if (req.url === '/exec' && req.method === 'POST') return send(vm.runInContext('doPost', ctx)({ postData: { contents: body } }).text);
     if (req.url === '/state') return send({ sheets: Object.fromEntries(Object.entries(sheets).map(([k, s]) => [k, s.rows])) });
     if (req.url === '/keys') return send({ Dylan: props.KEY_Dylan, Lina: props.KEY_Lina });
+    if (req.url === '/addrow' && req.method === 'POST') { sheets.Items.rows.push(JSON.parse(body)); return send({ ok: true }); } // test only: a row typed into the sheet
     res.writeHead(404); res.end();
   });
 }).listen(port, () => console.log('mock backend on ' + port));

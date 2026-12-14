@@ -4,6 +4,22 @@ Versions follow MAJOR.MINOR.PATCH. The app version lives in two places that must
 `APP_VERSION` in `app.js` and `VERSION` in `sw.js`. The backend has its own `VERSION` in `apps-script/Code.gs`.
 Each release gets a commit message starting with the version (e.g. `app 1.1.0: shopping mode`) and a GitHub tag.
 
+## App 1.2.0 (2026-12-13)
+- Shopping list order: items with no aisle come first; ticked items move to an "In cart" section at the bottom
+  (when you tap the circle, or once you leave the price field, never while typing or with a finger on the screen)
+- Quantity per item (- / + in the item's details); the price field is the price per item and totals use price x quantity
+- Optional shelf-tag unit price (per 100 g, 100 ml, kg, lb or each), compared with your own history for that item;
+  details also show the last and lowest price you paid
+- Running total labelled "Before tax"; Finish trip takes an optional receipt total and shows tax and fees
+- Review fixes: aisle names typed in the sheet are trimmed and any spelling of "other" counts as no aisle;
+  rows whose name was cleared in the sheet are hidden; background syncs never redraw the list mid-tap
+
+## Backend 1.3.0 (2026-12-13)
+- Trip lines save price per item, quantity, line total (price x qty), and optional unit price and unit
+- Trip total is the sum of line totals; optional receipt total saved alongside
+- Every sync includes a small per-item price summary (last/lowest price, last/best unit price) instead of full history
+- Existing sheets get the new columns automatically on first use
+
 ## App 1.1.0 (2026-12-13)
 - Shopping mode (Shop tab): needed items by aisle, in-cart checks, price per item, running total and progress
 - Typing a price ticks the item; tags show "Best price or better", "Below typical" or "Above typical" (per-item prices only)

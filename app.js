@@ -1,13 +1,13 @@
 'use strict';
 // Groceries app UI. All text from the sheet is inserted as text (never as HTML).
 (() => {
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.2.0';
   const UNITS = [['', 'None'], ['each', 'Each'], ['lb', 'lb'], ['100 g', '100 g'], ['100 ml', '100 ml']];
   const TRIP_KEY = 'gro.trip';
   const root = document.getElementById('app');
-  const ui = { tab: 'list', filter: 'all', q: '', screen: null, sheet: null, shopDirty: false };
+  const ui = { tab: 'list', filter: 'all', q: '', screen: null, sheet: null, shopDirty: false, expanded: new Set() };
   const els = {};
-  let trip = loadTrip(); // { id, store, started, lines: { itemId: { got, price } }, added: [itemId] }
+  let trip = loadTrip(); // { id, store, started, lines: { itemId: { got, price, qty, unitPrice, priceUnit } }, added: [itemId] }
 
   // ---------- tiny DOM helpers ----------
   function h(tag, props, ...kids) {
@@ -42,6 +42,7 @@
   const isNum = v => v !== '' && v != null && isFinite(Number(v));
   const money = n => '$' + Number(n).toFixed(2);
   const unitSuffix = u => (!u || u === 'each') ? '' : '/' + u;
+  const aisleOf = i => { const a = String(i.aisle == null ? '' : i.aisle).trim(); return !a || a.toLowerCase() === 'other' ? 'Other' : a; };
   const sortKey = i => isNum(i.sort) ? Number(i.sort) : 1e9; // rows typed into the sheet without a sort go last
   const bySort = (a, b) => sortKey(a) - sortKey(b);
 
@@ -127,7 +128,7 @@
     els.storeSel = h('select', { id: 'shop-store', 'aria-label': 'Store', onchange: onStoreChange });
     els.storeNew = h('input', { id: 'shop-newstore', placeholder: 'Store name', maxlength: '40', hidden: true, 'aria-label': 'New store name',
       onchange: () => { const n = els.storeNew.value.trim(); if (n) setStore(n); } });
-    els.shopList = h('main', { class: 'list shop', onfocusout: () => setTimeout(() => { if (ui.shopDirty && !shopEditing()) renderShop(); }, 0) });
+    els.shopList = h('main', { class: 'list shop', onfocusout: () => { if (ui.shopDirty) scheduleShop(); } });
     els.quick = h('input', { id: 'shop-quick', placeholder: 'Add something not on the list', autocomplete: 'off', maxlength: '80', enterkeyhint: 'done', 'aria-label': 'Add an item to this trip' });
     els.finishBtn = h('button', { type: 'button', class: 'primary finish', onclick: openFinish });
     els.discard = h('button', { type: 'button', class: 'link small', text: 'Discard trip', onclick: discardTrip });
@@ -136,7 +137,7 @@
         h('div', { class: 'titlerow' },
           h('div', null, h('h1', { text: 'Shopping' }),
             h('div', { class: 'storerow' }, h('label', { for: 'shop-store', class: 'inline', text: 'Store' }), els.storeSel)),
-          h('div', { class: 'toprt col' }, els.shopStatus, h('div', { class: 'totalbox' }, h('div', { class: 'sub', text: 'Running total' }), els.shopTotal))),
+          h('div', { class: 'toprt col' }, els.shopStatus, h('div', { class: 'totalbox' }, h('div', { class: 'sub', text: 'Before tax' }), els.shopTotal))),
         els.storeNew, els.shopProgress,
         h('div', { class: 'shoprow' }, els.shopCount, els.discard)),
       els.shopList,
@@ -157,10 +158,11 @@
     els.tabList.setAttribute('aria-current', t === 'list' ? 'page' : 'false');
     els.tabShop.setAttribute('aria-current', t === 'shop' ? 'page' : 'false');
     window.scrollTo(0, 0);
-    render();
+    render(true);
   }
 
-  function render() {
+  // now = true when your own tap caused this (draw immediately); syncs and other background updates wait for safe moments
+  function render(now) {
     if (ui.screen !== 'main') return;
     const v = Store.view();
     const items = v ? v.items : [];
@@ -188,12 +190,12 @@
     [els.status, els.shopStatus].forEach(b => { b.textContent = label; b.className = 'status ' + cls; b.setAttribute('aria-label', label + '. Tap to sync now'); });
     const warn = s.state === 'auth' ? 'This phone’s key was rejected. Open settings to reconnect.' : s.warn || '';
     els.warn.textContent = warn; els.warn.hidden = !warn;
-    if (ui.tab === 'list') renderList(); else renderShop();
+    if (ui.tab === 'list') renderList(); else if (now === true) renderShop(); else renderShopSoon();
   }
 
   function aisleOrder(items) {
     const first = new Map();
-    items.forEach(i => { const a = i.aisle || 'Other'; const s = sortKey(i); if (!first.has(a) || s < first.get(a)) first.set(a, s); });
+    items.forEach(i => { const a = aisleOf(i); const s = sortKey(i); if (!first.has(a) || s < first.get(a)) first.set(a, s); });
     return [...first.keys()].sort((a, b) => first.get(a) - first.get(b));
   }
 
@@ -207,7 +209,7 @@
     const removed = q ? v.items.filter(i => isOn(i.archived) && match(i)) : [];
     const out = [];
     aisleOrder(v.items).forEach(a => {
-      const rows = active.filter(i => (i.aisle || 'Other') === a).sort(bySort);
+      const rows = active.filter(i => aisleOf(i) === a).sort(bySort);
       if (rows.length) out.push(h('section', { class: 'group' }, h('h2', { text: a }), h('div', { class: 'card' }, rows.map(row))));
     });
     if (removed.length) out.push(h('section', { class: 'group' }, h('h2', { text: 'Removed from list' }), h('div', { class: 'card' }, removed.sort(bySort).map(row))));
@@ -243,11 +245,16 @@
   }
 
   // ---------- shopping ----------
+  const PRICE_UNITS = ['100 g', '100 ml', 'kg', 'lb', 'each'];
   function shopItems(v) {
     const inTrip = id => trip && (trip.lines[id] || trip.added.includes(id));
     return v.items.filter(i => (isOn(i.need) && !isOn(i.archived)) || inTrip(i.id));
   }
-  function shopEditing() { const a = document.activeElement; return !!(a && els.shopList && els.shopList.contains(a) && a.tagName === 'INPUT'); }
+  function shopEditing() { const a = document.activeElement; return !!(a && els.shopList && els.shopList.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT')); }
+  // quantity for a line: what you set in the store, else the list's quantity, else 1
+  function qtyOf(i, l) { return l && isNum(l.qty) && Number(l.qty) > 0 ? Number(l.qty) : (isNum(i.qty) && Number(i.qty) > 0 ? Number(i.qty) : 1); }
+  function lineTotal(i, l) { const p = priceOf(l); return p == null ? 0 : Math.round(p * qtyOf(i, l) * 100) / 100; }
+  function unitOf(l) { const n = Number(String(l && l.unitPrice || '').trim().replace('$', '').replace(',', '.')); return String(l && l.unitPrice || '').trim() && isFinite(n) && n > 0 && n <= 9999 ? n : null; }
 
   function renderStoreSelect(v) {
     if (document.activeElement === els.storeSel || document.activeElement === els.storeNew) return;
@@ -266,31 +273,62 @@
     renderShop();
   }
 
+  // compares the shelf price (per item) with the typical/best on the list
   function badgeFor(i, l) {
     const raw = rawPrice(l);
     if (raw != null && (isNaN(raw) || raw > 999)) return ['Check this price', 'high'];
     const p = priceOf(l);
     if (p == null || !isNum(i.typical) || (i.unit && i.unit !== 'each')) return null;
-    const per = p / (isNum(i.qty) && Number(i.qty) > 0 ? Number(i.qty) : 1);
-    if (isNum(i.best) && per <= Number(i.best)) return ['Best price or better', 'good'];
-    if (per < Number(i.typical) - 0.005) return ['Below typical', 'ok'];
-    if (per > Number(i.typical) * 1.05) return ['Above typical', 'high'];
+    if (isNum(i.best) && p <= Number(i.best)) return ['Best price or better', 'good'];
+    if (p < Number(i.typical) - 0.005) return ['Below typical', 'ok'];
+    if (p > Number(i.typical) * 1.05) return ['Above typical', 'high'];
     return null;
+  }
+  // compares a shelf-tag unit price with your own history for this item
+  function unitBadge(st, l) {
+    const u = unitOf(l);
+    if (u == null || !st || !st.unit || l.priceUnit !== st.unit) return null;
+    if (u <= st.bestUnit) return ['Best unit price yet', 'good'];
+    if (u < st.lastUnit - 0.0005) return ['Cheaper than last time', 'ok'];
+    if (u > st.lastUnit * 1.05) return ['Pricier than last time', 'high'];
+    return null;
+  }
+
+  // Redrawing moves rows. Never do it while a finger is on the screen, just after a tap, or while typing:
+  // the row under your finger could change and the tap would land on a different item.
+  let pointerDown = false, lastPointerUp = 0;
+  document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+  ['pointerup', 'pointercancel'].forEach(ev => document.addEventListener(ev, () => { pointerDown = false; lastPointerUp = Date.now(); }, true));
+  const handsBusy = () => pointerDown || Date.now() - lastPointerUp < 350;
+  function scheduleShop() {
+    if (ui.shopTimer) return;
+    ui.shopTimer = setTimeout(() => { ui.shopTimer = null; if (shopEditing() || handsBusy()) scheduleShop(); else renderShop(); }, 400);
+  }
+  // for redraws not caused by your own tap (syncs, leaving a price field)
+  function renderShopSoon() {
+    if (ui.screen !== 'main' || ui.tab !== 'shop') return;
+    if (shopEditing() || handsBusy()) { ui.shopDirty = true; updateShopTotals(); scheduleShop(); } else renderShop();
   }
 
   function renderShop() {
     if (ui.screen !== 'main' || ui.tab !== 'shop') return;
-    if (shopEditing()) { ui.shopDirty = true; updateShopTotals(); return; }
+    if (shopEditing()) { ui.shopDirty = true; updateShopTotals(); scheduleShop(); return; }
     ui.shopDirty = false;
     const v = Store.view();
     if (!v) { els.shopList.replaceChildren(h('p', { class: 'empty', text: 'Loading your list…' })); return; }
     renderStoreSelect(v);
     const items = shopItems(v);
+    const got = i => !!(trip && trip.lines[i.id] && trip.lines[i.id].got);
+    // no aisle first (easy to forget), then aisles in store order, then what's already in the cart
+    const order = aisleOrder(v.items).filter(a => a !== 'Other');
+    order.unshift('Other');
     const out = [];
-    aisleOrder(v.items).forEach(a => {
-      const rows = items.filter(i => (i.aisle || 'Other') === a).sort(bySort);
-      if (rows.length) out.push(h('section', { class: 'group' }, h('h2', { text: a }), h('div', { class: 'card' }, rows.map(shopRow))));
+    order.forEach(a => {
+      const rows = items.filter(i => !got(i) && aisleOf(i) === a).sort(bySort);
+      if (rows.length) out.push(h('section', { class: 'group' }, h('h2', { text: a === 'Other' ? 'No aisle' : a }), h('div', { class: 'card' }, rows.map(i => shopRow(i, v)))));
     });
+    const inCart = items.filter(got).sort((a, b) => (order.indexOf(aisleOf(a)) - order.indexOf(aisleOf(b))) || bySort(a, b));
+    if (inCart.length) out.push(h('section', { class: 'group cart' }, h('h2', { text: 'In cart (' + inCart.length + ')' }), h('div', { class: 'card' }, inCart.map(i => shopRow(i, v)))));
     if (!out.length) out.push(h('div', { class: 'empty' }, h('p', { text: 'Nothing on the list. Switch items on in List, or add one below.' })));
     els.shopList.replaceChildren(...out);
     updateShopTotals();
@@ -300,37 +338,78 @@
     const v = Store.view(); if (!v) return;
     const items = shopItems(v);
     const lines = trip ? trip.lines : {};
-    const got = items.filter(i => lines[i.id] && lines[i.id].got).length;
-    const total = items.reduce((s, i) => s + (lines[i.id] && lines[i.id].got ? (priceOf(lines[i.id]) || 0) : 0), 0);
+    const got = items.filter(i => lines[i.id] && lines[i.id].got);
+    const total = got.reduce((s, i) => s + lineTotal(i, lines[i.id]), 0);
     els.shopTotal.textContent = money(total);
-    els.shopCount.textContent = got + ' of ' + items.length + ' in cart';
-    els.shopProgress.firstChild.style.width = (items.length ? Math.round(got / items.length * 100) : 0) + '%';
+    els.shopCount.textContent = got.length + ' of ' + items.length + ' in cart';
+    els.shopProgress.firstChild.style.width = (items.length ? Math.round(got.length / items.length * 100) : 0) + '%';
     els.finishBtn.textContent = 'Finish trip · ' + money(total);
     els.finishBtn.disabled = !trip;
     els.discard.hidden = !trip;
   }
 
-  function shopRow(i) {
+  function shopRow(i, v) {
     const l = (trip && trip.lines[i.id]) || { got: false, price: '' };
-    const sub = subText(i);
+    const st = v.priceStats[i.id];
+    const open = ui.expanded.has(i.id);
     const badge = h('span', { class: 'tag', hidden: true });
-    const r = h('div', { class: 'row shoprowitem' + (l.got ? ' got' : '') });
+    const calc = h('span', { class: 'meta calc' });
+    const r = h('div', { class: 'row shoprowitem' + (l.got ? ' got' : '') + (open ? ' open' : '') });
+    const cur = () => (trip && trip.lines[i.id]) || l;
+    const refresh = () => {
+      const x = cur(), b = badgeFor(i, x), q = qtyOf(i, x), p = priceOf(x);
+      badge.hidden = !b; if (b) { badge.textContent = b[0]; badge.className = 'tag ' + b[1]; }
+      calc.textContent = p != null && q > 1 ? q + ' × ' + money(p) + ' = ' + money(lineTotal(i, x)) : (q > 1 ? '×' + q : '');
+      calc.hidden = !calc.textContent;
+    };
     const check = h('button', { type: 'button', class: 'check', role: 'checkbox', 'aria-checked': String(!!l.got), 'aria-label': 'In cart: ' + i.item,
-      onclick: () => { const x = line(i.id); x.got = !x.got; saveTrip(); check.setAttribute('aria-checked', String(x.got)); r.classList.toggle('got', x.got); updateShopTotals(); } },
+      onclick: () => { const x = line(i.id); x.got = !x.got; saveTrip(); renderShop(); } },
       h('span', { class: 'box' }, icon('check')));
-    const showBadge = () => { const b = badgeFor(i, trip && trip.lines[i.id]); badge.hidden = !b; if (b) { badge.textContent = b[0]; badge.className = 'tag ' + b[1]; } };
-    const price = h('input', { class: 'price', inputmode: 'decimal', autocomplete: 'off', value: l.price || '', placeholder: isNum(i.typical) && (!i.unit || i.unit === 'each') ? Number(i.typical).toFixed(2) : '0.00',
-      'aria-label': 'Price paid for ' + i.item,
+    const price = h('input', { class: 'price', inputmode: 'decimal', autocomplete: 'off', value: l.price || '',
+      placeholder: isNum(i.typical) && (!i.unit || i.unit === 'each') ? Number(i.typical).toFixed(2) : '0.00',
+      'aria-label': 'Price per item for ' + i.item,
       oninput: e => {
         const x = line(i.id); x.price = e.target.value.slice(0, 10);
-        if (priceOf(x) != null && !x.got) { x.got = true; check.setAttribute('aria-checked', 'true'); r.classList.add('got'); }
-        saveTrip(); showBadge(); updateShopTotals();
+        if (priceOf(x) != null && !x.got) { x.got = true; check.setAttribute('aria-checked', 'true'); r.classList.add('got'); ui.shopDirty = true; }
+        saveTrip(); refresh(); updateShopTotals();
       } });
-    showBadge();
-    r.append(check,
-      h('div', { class: 'row-main static' }, h('span', { class: 'name', text: i.item }), sub ? h('span', { class: 'meta', text: sub }) : null, badge),
+    const sub = subText(i);
+    const main = h('button', { type: 'button', class: 'row-main', 'aria-expanded': String(open), 'aria-label': i.item + ', show quantity and unit price',
+      onclick: () => { if (ui.expanded.has(i.id)) ui.expanded.delete(i.id); else ui.expanded.add(i.id); renderShop(); } },
+      h('span', { class: 'name', text: i.item }), sub ? h('span', { class: 'meta', text: sub }) : null);
+    r.append(check, h('div', { class: 'rowbody' }, main, calc, badge),
       h('label', { class: 'pricebox' }, h('span', { text: '$', 'aria-hidden': 'true' }), price));
+    if (open) r.append(details(i, st, refresh));
+    refresh();
     return r;
+  }
+
+  // quantity stepper, shelf-tag unit price, and what you paid before
+  function details(i, st, refresh) {
+    const x = () => line(i.id);
+    const qtyText = h('span', { class: 'qtyval', 'aria-live': 'polite', text: String(qtyOf(i, trip && trip.lines[i.id])) });
+    const step = d => () => { const l = x(); l.qty = Math.max(1, Math.min(99, qtyOf(i, l) + d)); qtyText.textContent = String(l.qty); saveTrip(); refresh(); updateShopTotals(); };
+    const l0 = (trip && trip.lines[i.id]) || {};
+    const unitTag = h('span', { class: 'tag', hidden: true });
+    const showUnit = () => { const b = unitBadge(st, trip && trip.lines[i.id]); unitTag.hidden = !b; if (b) { unitTag.textContent = b[0]; unitTag.className = 'tag ' + b[1]; } };
+    const unitIn = h('input', { class: 'unitprice', inputmode: 'decimal', autocomplete: 'off', value: l0.unitPrice || '', placeholder: '0.00', 'aria-label': 'Unit price for ' + i.item,
+      oninput: e => { const l = x(); l.unitPrice = e.target.value.slice(0, 10); if (!l.priceUnit) l.priceUnit = unitSel.value; saveTrip(); showUnit(); } });
+    const unitSel = h('select', { class: 'unitsel', 'aria-label': 'Unit for ' + i.item,
+      onchange: () => { const l = x(); l.priceUnit = unitSel.value; saveTrip(); showUnit(); } }, PRICE_UNITS.map(u => h('option', { value: u, text: '/ ' + u })));
+    unitSel.value = l0.priceUnit || (st && st.unit) || '100 g';
+    const hist = [];
+    if (st && st.lastPrice != null) hist.push('Last paid ' + money(st.lastPrice) + (st.lowPrice < st.lastPrice ? ' · lowest ' + money(st.lowPrice) : ''));
+    if (st && st.unit) hist.push('Unit price: best ' + money(st.bestUnit) + '/' + st.unit + ' · last ' + money(st.lastUnit) + '/' + st.unit);
+    showUnit();
+    return h('div', { class: 'details' },
+      h('div', { class: 'detrow' }, h('span', { class: 'label inline', text: 'Quantity' }),
+        h('div', { class: 'stepper' },
+          h('button', { type: 'button', class: 'stepbtn', 'aria-label': 'One less ' + i.item, text: '−', onclick: step(-1) }), qtyText,
+          h('button', { type: 'button', class: 'stepbtn', 'aria-label': 'One more ' + i.item, text: '+', onclick: step(1) }))),
+      h('div', { class: 'detrow' }, h('span', { class: 'label inline', text: 'Unit price (shelf tag)' }),
+        h('div', { class: 'unitbox' }, h('span', { text: '$', 'aria-hidden': 'true' }), unitIn, unitSel)),
+      unitTag,
+      hist.length ? h('div', { class: 'meta hist', text: hist.join('\n') }) : h('div', { class: 'meta hist', text: 'No price history yet for this item.' }));
   }
 
   function quickAdd() {
@@ -354,7 +433,7 @@
 
   function discardTrip() {
     if (els.discard.dataset.armed !== '1') { els.discard.dataset.armed = '1'; els.discard.textContent = 'Tap again to discard'; setTimeout(() => { els.discard.dataset.armed = ''; els.discard.textContent = 'Discard trip'; }, 4000); return; }
-    trip = null; saveTrip(); els.discard.dataset.armed = ''; els.discard.textContent = 'Discard trip';
+    trip = null; saveTrip(); ui.expanded.clear(); els.discard.dataset.armed = ''; els.discard.textContent = 'Discard trip';
     toast('Trip discarded. Your list is unchanged'); renderShop();
   }
 
@@ -364,10 +443,11 @@
     const items = shopItems(v);
     const lines = items.map(i => {
       const l = trip.lines[i.id] || { got: false, price: '' };
-      return { item: i, bought: !!l.got, price: l.got ? priceOf(l) : null };
+      return { item: i, bought: !!l.got, price: l.got ? priceOf(l) : null, qty: qtyOf(i, l), total: l.got ? lineTotal(i, l) : 0,
+        unitPrice: l.got ? unitOf(l) : null, priceUnit: PRICE_UNITS.includes(l.priceUnit) ? l.priceUnit : '' };
     });
     const bought = lines.filter(l => l.bought), missed = lines.filter(l => !l.bought);
-    const total = bought.reduce((s, l) => s + (l.price || 0), 0);
+    const total = Math.round(bought.reduce((s, l) => s + l.total, 0) * 100) / 100;
     const noPrice = bought.filter(l => l.price == null).length;
     const keep = {};
     const added = items.filter(i => trip.added.includes(i.id));
@@ -377,21 +457,40 @@
         onclick: () => { keep[i.id] = !keep[i.id]; sw.setAttribute('aria-checked', String(keep[i.id])); } }, h('span', { class: 'knob' }));
       return h('div', { class: 'needrow' }, h('div', { class: 'name', text: i.item }), sw);
     });
+    const receipt = h('input', { id: 'f-receipt', inputmode: 'decimal', autocomplete: 'off', placeholder: 'e.g. ' + (total * 1.05).toFixed(2),
+      oninput: () => { err.textContent = ''; showTax(); } });
+    const taxLine = h('p', { class: 'muted center small' });
+    const err = h('p', { class: 'error', role: 'alert' });
+    const readReceipt = () => {
+      const t = receipt.value.trim().replace('$', '').replace(',', '.');
+      if (!t) return '';
+      const n = Number(t);
+      return isFinite(n) && n >= 0 && n <= 99999 ? Math.round(n * 100) / 100 : NaN;
+    };
+    function showTax() {
+      const r = readReceipt();
+      taxLine.textContent = typeof r === 'number' && r !== '' ? (r >= total ? 'Tax and fees: ' + money(r - total) : 'Receipt is ' + money(total - r) + ' less than your items (discounts?)') : '';
+    }
     const save = () => {
-      Store.change({ type: 'finishTrip', trip: { id: trip.id, date: today(), store: trip.store,
-        lines: lines.map(l => ({ itemId: l.item.id, bought: l.bought, price: l.price == null ? '' : l.price,
-          qty: isNum(l.item.qty) ? Number(l.item.qty) : '', unit: UNITS.some(u => u[0] === l.item.unit) ? l.item.unit : '' })) } });
+      const r = readReceipt();
+      if (Number.isNaN(r)) { err.textContent = 'That receipt total doesn’t look right. Leave it blank or type the amount, e.g. 84.27.'; return; }
+      Store.change({ type: 'finishTrip', trip: { id: trip.id, date: today(), store: trip.store, receiptTotal: r,
+        lines: lines.map(l => ({ itemId: l.item.id, bought: l.bought, price: l.price == null ? '' : l.price, qty: l.bought ? l.qty : '',
+          unit: UNITS.some(u => u[0] === l.item.unit) ? l.item.unit : '',
+          unitPrice: l.unitPrice == null ? '' : l.unitPrice, priceUnit: l.unitPrice == null ? '' : l.priceUnit })) } });
       added.forEach(i => { if (!keep[i.id]) Store.change({ type: 'set', itemId: i.id, field: 'archived', value: true }); });
-      trip = null; saveTrip(); closeSheet();
-      toast('Trip saved · ' + money(total));
+      trip = null; saveTrip(); ui.expanded.clear(); closeSheet();
+      toast('Trip saved · ' + money(r === '' ? total : r));
       showTab('list');
     };
     openSheet('Finish trip', h('div', { class: 'form' },
       h('div', { class: 'sheet-head' }, h('button', { type: 'button', class: 'link', text: 'Back', onclick: closeSheet }), h('h2', { text: 'Finish trip' }), h('span')),
       h('div', { class: 'bigtotal', text: money(total) }),
-      h('p', { class: 'muted center', text: trip.store + ' · ' + bought.length + ' bought' + (noPrice ? ' (' + noPrice + ' without a price)' : '') }),
+      h('p', { class: 'muted center', text: 'Before tax · ' + trip.store + ' · ' + bought.length + ' bought' + (noPrice ? ' (' + noPrice + ' without a price)' : '') }),
+      h('label', { for: 'f-receipt', text: 'Receipt total (optional, includes tax)' }), receipt, taxLine,
       missed.length ? h('p', { class: 'note', text: 'Not bought, staying on the list: ' + missed.map(l => l.item.item).join(', ') }) : null,
       added.length ? h('div', null, h('div', { class: 'label', text: 'Added during this trip. Keep on your list?' }), keepRows) : null,
+      err,
       h('button', { type: 'button', class: 'primary', text: 'Save trip', onclick: save }),
       h('p', { class: 'muted small center', text: 'Bought items switch off. Prices go to the TripItems tab of your sheet.' })));
   }
@@ -427,7 +526,7 @@
     const isNew = !it;
     const aisles = aisleOrder(v.items);
     const st = {
-      name: isNew ? (presetName || '') : String(it.item), aisle: isNew ? '' : String(it.aisle || 'Other'), unit: isNew ? '' : String(it.unit || ''),
+      name: isNew ? (presetName || '') : String(it.item), aisle: isNew ? '' : aisleOf(it), unit: isNew ? '' : String(it.unit || ''),
       typical: isNew ? '' : (isNum(it.typical) ? it.typical : ''), best: isNew ? '' : (isNum(it.best) ? it.best : ''),
       qty: isNew ? '' : (isNum(it.qty) ? it.qty : ''), note: isNew ? '' : String(it.note || ''), need: isNew ? true : isOn(it.need)
     };
@@ -472,7 +571,7 @@
             best: vals.best, qty: vals.qty, note: vals.note, need: vals.need } });
           closeSheet(); toast('Added ' + nm);
         } else {
-          const old = { name: String(it.item), aisle: String(it.aisle || 'Other'), unit: String(it.unit || ''), typical: isNum(it.typical) ? Number(it.typical) : '',
+          const old = { name: String(it.item), aisle: aisleOf(it), unit: String(it.unit || ''), typical: isNum(it.typical) ? Number(it.typical) : '',
             best: isNum(it.best) ? Number(it.best) : '', qty: isNum(it.qty) ? Number(it.qty) : '', note: String(it.note || ''), need: isOn(it.need) };
           Object.keys(vals).forEach(f => { if (vals[f] !== old[f]) Store.change({ type: 'set', itemId: it.id, field: f, value: vals[f] }); });
           closeSheet();

@@ -166,3 +166,26 @@ label.inline { display: inline; margin: 0; font-size: 14px; font-weight: 500; }
 .note { background: #F7F6F2; border-radius: 10px; padding: 10px 12px; font-size: 14px; margin: 4px 0 8px; }
 .link.small { font-size: 14px; min-height: 32px; color: var(--bad); }
 .pricebox input.price::placeholder { color: #C9C7C1; font-weight: 400; }
+
+/* 1.2.0: expandable shopping rows */
+.shoprowitem { flex-wrap: wrap; }
+.rowbody { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 0 6px 8px 0; }
+.rowbody .row-main { padding: 10px 4px 2px; min-height: 44px; }
+.rowbody .calc { padding-left: 4px; color: var(--ink); font-weight: 500; }
+.rowbody .tag { margin-left: 4px; }
+.shoprowitem.got .rowbody .calc { color: #9A9893; }
+.details { width: 100%; padding: 4px 4px 12px 46px; display: flex; flex-direction: column; gap: 8px; border-top: 1px dashed var(--line); }
+.detrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.label.inline { display: inline; margin: 0; }
+.stepper { display: flex; align-items: center; gap: 4px; }
+.stepbtn { width: 44px; height: 44px; border-radius: 22px; border: 1px solid var(--field); background: #fff; font-size: 22px; line-height: 1; }
+.qtyval { min-width: 28px; text-align: center; font-size: 17px; font-weight: 600; }
+.unitbox { display: flex; align-items: center; gap: 4px; border: 1px solid var(--field); border-radius: 10px; padding: 0 0 0 10px; height: 44px; background: #FAFAF8; color: var(--muted); }
+.unitbox:focus-within { outline: 2px solid var(--green); outline-offset: -1px; }
+.unitbox input.unitprice { border: 0; height: 40px; width: 72px; padding: 0 2px; background: transparent; font-weight: 600; outline: none; }
+.unitbox input.unitprice::placeholder { color: #C9C7C1; font-weight: 400; }
+.unitbox select.unitsel { border: 0; border-left: 1px solid var(--field); border-radius: 0 10px 10px 0; height: 42px; width: auto; padding: 0 28px 0 10px; font-size: 15px;
+  background-color: #fff; background-position: calc(100% - 14px) 18px, calc(100% - 9px) 18px; }
+.details .tag { margin: 0; }
+.hist { white-space: pre-line; }
+.group.cart h2 { color: var(--green-ink); }

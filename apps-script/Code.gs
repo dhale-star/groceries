@@ -6,16 +6,19 @@
 // Setup: run createKeys() once, then Deploy > Web app (Execute as: Me, Who has access: Anyone).
 // Each person has their own key; the server decides who made a change from the key used.
 // Lost or exposed phone: run rotateDylanKey() or rotateLinaKey(); the other phone keeps working.
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const MAX_BODY = 100 * 1024;          // reject requests over 100 KB before parsing
 const MAX_FUTURE_MS = 60 * 1000;      // a phone clock may run at most 60 s ahead
 const ID_RE = /^[a-z0-9-]{1,40}$/;
 const PEOPLE = ['Dylan', 'Lina'];
 const UNITS = ['', 'each', 'lb', '100 g', '100 ml'];
+const PRICE_UNITS = ['100 g', '100 ml', 'kg', 'lb', 'each']; // units for shelf-tag unit prices
 const SHEETS = {
   Items: ['id', 'item', 'aisle', 'need', 'qty', 'unit', 'typical', 'best', 'note', 'sort', 'updated_by', 'updated_at', 'archived', '_ts'],
-  TripItems: ['date', 'trip', 'item_id', 'bought', 'price', 'qty', 'unit', 'store', 'by', 'note'],
-  Trips: ['trip', 'date', 'store', 'total', 'items', 'by'],
+  // price = price per item (as on the shelf), line_total = price x qty
+  TripItems: ['date', 'trip', 'item_id', 'bought', 'price', 'qty', 'unit', 'store', 'by', 'note', 'line_total', 'unit_price', 'price_unit'],
+  // total = sum of line totals (before tax); receipt_total = what the receipt said, if typed in
+  Trips: ['trip', 'date', 'store', 'total', 'items', 'by', 'receipt_total'],
   Stores: ['store', 'default']
 };
 // app field -> Items column, with its validator
@@ -146,15 +149,22 @@ function finishTrip_(c, ts) {
   const lines = [];
   trip.lines.forEach(l => {
     if (!l || !ID_RE.test(l.itemId || '')) { skipped++; return; }
+    const bought = l.bought === true;
+    const price = soft(v => num_(v, 9999), l.price), qty = soft(v => num_(v, 999), l.qty);
+    const unitPrice = soft(v => num_(v, 9999), l.unitPrice);
+    const hasUnit = unitPrice !== '' && PRICE_UNITS.indexOf(l.priceUnit) >= 0; // a unit price needs its unit
     lines.push({
-      date: trip.date, trip: trip.id, item_id: l.itemId, bought: l.bought === true,
-      price: soft(v => num_(v, 9999), l.price), qty: soft(v => num_(v, 999), l.qty),
-      unit: UNITS.indexOf(l.unit) >= 0 ? l.unit : '', store: store, by: c.by, note: soft(v => str_(v, 200), l.note)
+      date: trip.date, trip: trip.id, item_id: l.itemId, bought: bought, price: price, qty: qty,
+      unit: UNITS.indexOf(l.unit) >= 0 ? l.unit : '', store: store, by: c.by, note: soft(v => str_(v, 200), l.note),
+      line_total: bought && typeof price === 'number' ? Math.round(price * (typeof qty === 'number' && qty > 0 ? qty : 1) * 100) / 100 : '',
+      unit_price: hasUnit ? unitPrice : '', price_unit: hasUnit ? l.priceUnit : ''
     });
   });
-  const total = lines.reduce((s, l) => s + (typeof l.price === 'number' ? l.price : 0), 0);
+  const total = lines.reduce((s, l) => s + (typeof l.line_total === 'number' ? l.line_total : 0), 0);
+  const receipt = soft(v => num_(v, 99999), trip.receiptTotal);
   appendRecords_(table_('TripItems'), lines);
-  appendRecords_(trips, [{ trip: trip.id, date: trip.date, store: store, total: Math.round(total * 100) / 100, items: lines.length, by: c.by }]);
+  appendRecords_(trips, [{ trip: trip.id, date: trip.date, store: store, total: Math.round(total * 100) / 100, items: lines.length, by: c.by,
+    receipt_total: receipt === '' ? '' : Math.round(receipt * 100) / 100 }]);
   if (store) {
     const st = table_('Stores');
     if (findRow_(st, 'store', store) < 0) appendRecords_(st, [{ store: store, default: false }]);
@@ -249,12 +259,13 @@ function fixIds_() {
 }
 
 // TripItems grows every trip, so it is only sent when asked for (the Prices tab will ask).
+// Every pull carries a small per-item price summary instead (priceStats).
 function pull_(includeTripItems) {
   const data = {};
   const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
   Object.keys(SHEETS).forEach(name => {
-    if (name === 'TripItems' && !includeTripItems) return;
     const t = table_(name);
+    if (name === 'TripItems') { data.priceStats = priceStats_(t); if (!includeTripItems) return; }
     data[name] = t.values.slice(1).filter(r => r.some(v => v !== '' && v !== null)).map(r => {
       const o = {};
       t.head.forEach((h, i) => { if (h && h !== '_ts') o[h] = out_(r[i], h, tz); });
@@ -262,6 +273,26 @@ function pull_(includeTripItems) {
     });
   });
   return { ok: true, data: data, serverTime: Date.now() };
+}
+
+// Per item: last and lowest price paid (per item), and last/best unit price in the most recent unit used.
+function priceStats_(t) {
+  const c = t.col, out = {};
+  if (c.item_id === undefined) return out;
+  t.values.slice(1).forEach(r => { // rows are in the order trips were saved
+    if (r[c.bought] !== true) return;
+    const id = String(r[c.item_id] || ''); if (!id) return;
+    const s = out[id] || (out[id] = {});
+    const p = r[c.price];
+    if (typeof p === 'number' && p > 0) { s.lastPrice = p; s.lowPrice = s.lowPrice === undefined ? p : Math.min(s.lowPrice, p); s.n = (s.n || 0) + 1; }
+    const up = c.unit_price === undefined ? '' : r[c.unit_price], pu = c.price_unit === undefined ? '' : String(r[c.price_unit] || '');
+    if (typeof up === 'number' && up > 0 && pu) {
+      if (s.unit !== pu) { s.unit = pu; s.bestUnit = up; s.un = 0; } // switching units starts that comparison over
+      s.lastUnit = up; s.bestUnit = Math.min(s.bestUnit, up); s.un += 1;
+    }
+  });
+  Object.keys(out).forEach(id => { if (!Object.keys(out[id]).length) delete out[id]; });
+  return out;
 }
 
 // ---------- validation ----------

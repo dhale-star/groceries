@@ -100,7 +100,7 @@ const ONE_OFFS = ['Birthday candles', 'Sunscreen', 'Paper plates', 'Batteries AA
 const view = p => p.Store.view();
 const ids = () => view(dylan).items.map(i => i.id);
 const isOn = v => v === true || v === 'TRUE';
-const log = { trips: [], expectTotal: {}, lines: 0, toggles: 0, adds: 0, lost: 0, offlineTrips: 0 };
+const log = { receipts: {}, trips: [], expectTotal: {}, lines: 0, toggles: 0, adds: 0, lost: 0, offlineTrips: 0 };
 
 async function syncAll() { for (const p of phones) { await p.Store.sync(); } }
 async function act(p, c) { p.Store.change(c); await p.Store.sync(); if (p.Store.status.warn) p.warns.push(p.Store.status.warn); }
@@ -188,6 +188,7 @@ async function shop(dayStart, big) {
     }
   }
   let total = 0;
+  const units = ['100 g', '100 ml', 'kg', 'lb', 'each'];
   for (const it of needed) {
     const t = truth[it.id] || (truth[it.id] = { interval: 30, lastBought: dayStart, base: Number(it.typical) || 5, best: null });
     const bought = rnd() < 0.93;                 // sometimes out of stock
@@ -197,14 +198,19 @@ async function shop(dayStart, big) {
       const drift = 1 + (dayStart - START) / DAY / 182 * 0.04; // ~4% food inflation over 6 months
       price = Math.round(t.base * drift * (sale ? 0.7 + rnd() * 0.15 : 0.95 + rnd() * 0.15) * 100) / 100;
       if (rnd() < 0.005) price = 749;            // fat finger: 7.49 typed as 749 -> app refuses (>999 cap is the app's; server keeps it)
-      total += price;
     }
+    const qty = bought ? (rnd() < 0.15 ? 2 + Math.floor(rnd() * 3) : (Number(it.qty) || 1)) : '';   // stocking up on a sale
+    if (price !== '') total += Math.round(price * qty * 100) / 100;
+    const up = price !== '' && rnd() < 0.3 ? Math.round(price / (2 + rnd() * 8) * 1000) / 1000 : '';  // read the shelf tag sometimes
+    const pu = up === '' ? '' : (t.pu || (t.pu = units[Math.floor(rnd() * units.length)]));
     if (bought) t.lastBought = dayStart;
     const unit = ['', 'each', 'lb', '100 g', '100 ml'].includes(it.unit) ? (it.unit || '') : '';
-    lines.push({ itemId: it.id, bought, price, qty: Number(it.qty) || '', unit });
+    lines.push({ itemId: it.id, bought, price, qty, unit, unitPrice: up, priceUnit: pu });
   }
   const keepOneOff = rnd() < 0.3;
-  p.Store.change({ type: 'finishTrip', trip: { id: tripId, date: new Date(dayStart).toISOString().slice(0, 10), store: rnd() < 0.9 ? 'Maxi' : 'Costco', lines } });
+  const receipt = rnd() < 0.6 ? Math.round(total * (1.02 + rnd() * 0.06) * 100) / 100 : '';
+  log.receipts[tripId] = receipt;
+  p.Store.change({ type: 'finishTrip', trip: { id: tripId, date: new Date(dayStart).toISOString().slice(0, 10), store: rnd() < 0.9 ? 'Maxi' : 'Costco', receiptTotal: receipt, lines } });
   needed.filter(i => truth[i.id] && truth[i.id].oneOff && !keepOneOff).forEach(i => p.Store.change({ type: 'set', itemId: i.id, field: 'archived', value: true }));
   log.trips.push(tripId); log.expectTotal[tripId] = Math.round(total * 100) / 100; log.lines += lines.length;
   if (!signal && rnd() < 0.08) { p.dropNext = true; log.lost++; } // the reply gets lost on the way back
@@ -225,10 +231,27 @@ function verify() {
   const bad = Trips.filter(t => Math.abs(t.total - log.expectTotal[t.trip]) > 0.005 && !TI.some(l => l.trip === t.trip && l.price === 749));
   ok(bad.length === 0, 'every trip total matches what the phone showed');
   for (const t of Trips) {
-    const sum = TI.filter(l => l.trip === t.trip && l.bought === true && typeof l.price === 'number').reduce((s, l) => s + l.price, 0);
-    assert.ok(Math.abs(sum - t.total) < 0.005, 'trip total = sum of its lines ' + t.trip);
+    const ls = TI.filter(l => l.trip === t.trip);
+    const sum = ls.reduce((s, l) => s + (typeof l.line_total === 'number' ? l.line_total : 0), 0);
+    assert.ok(Math.abs(sum - t.total) < 0.011, 'trip total = sum of its line totals ' + t.trip);
+    ls.forEach(l => { if (l.bought && typeof l.price === 'number') assert.ok(Math.abs(l.line_total - l.price * (l.qty || 1)) < 0.006, 'line total = price x qty'); });
+    assert.equal(t.receipt_total, log.receipts[t.trip], 'receipt total kept ' + t.trip);
   }
-  res.push('every trip total equals the sum of its saved lines');
+  res.push('every trip total equals the sum of price \u00d7 qty for its lines; receipt totals kept (' + Trips.filter(t => t.receipt_total !== '').length + ' trips)');
+  ok(TI.filter(l => l.qty > 1).length > 0, 'multi-quantity lines saved (' + TI.filter(l => l.qty > 1).length + ')');
+  // the price summary every phone gets must match the full history
+  const stats = vm.runInContext('pull_', be)(false).data.priceStats;
+  let checked = 0;
+  for (const [id, st] of Object.entries(stats)) {
+    const mine = TI.filter(l => l.item_id === id && l.bought === true);
+    const ps = mine.filter(l => typeof l.price === 'number' && l.price > 0).map(l => l.price);
+    if (ps.length) { assert.equal(st.lastPrice, ps[ps.length - 1]); assert.equal(st.lowPrice, Math.min(...ps)); assert.equal(st.n, ps.length); }
+    const us = mine.filter(l => typeof l.unit_price === 'number' && l.price_unit);
+    if (us.length) { const u = us[us.length - 1].price_unit; let run = []; us.forEach(l => { if (l.price_unit !== (run[0] || {}).price_unit) run = []; run.push(l); });
+      assert.equal(st.unit, u); assert.equal(st.lastUnit, run[run.length - 1].unit_price); assert.equal(st.bestUnit, Math.min(...run.map(l => l.unit_price))); }
+    checked++;
+  }
+  ok(checked > 50, 'price summary matches full history for all ' + checked + ' items');
   ok(new Set(Items.map(i => i.id)).size === Items.length && Items.every(i => /^[a-z0-9-]{1,40}$/.test(i.id)), 'all ' + Items.length + ' item ids valid and unique (incl. one typed into the sheet with no id)');
   const sv = vm.runInContext('pull_', be)(false).data.Items.map(i => JSON.stringify([i.id, i.need, i.archived, i.note]));
   const dv = view(dylan).items.map(i => JSON.stringify([i.id, i.need, i.archived, i.note]));

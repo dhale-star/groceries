@@ -125,6 +125,28 @@ r = ap([{ ...trip, trip: { ...trip.trip, id: 'T-20261215-ef57', lines: [{ itemId
 assert.ok(r.results[0].ok, JSON.stringify(r.results)); assert.equal(r.results[0].skipped, 1); assert.equal(r.results[0].total, 2.5);
 const ti = H({ key, action: 'pull', include: ['TripItems'] }).data.TripItems.filter(x => x.trip === 'T-20261215-ef57');
 assert.equal(ti.length, 2); assert.equal(ti[0].price, ''); assert.equal(ti[0].unit, ''); assert.equal(ti[0].qty, '');
+// 1.3.0: price is per item, qty multiplies, unit prices and receipt total are kept; old sheets gain the new columns
+assert.deepEqual(sheets.TripItems.rows[0].slice(-3), ['line_total', 'unit_price', 'price_unit']);
+assert.equal(sheets.Trips.rows[0].slice(-1)[0], 'receipt_total');
+r = ap([{ id: 'q1', type: 'finishTrip', ts: Date.now(), trip: { id: 'T-20261220-qty1', date: '2026-12-20', store: 'Maxi', receiptTotal: '23.10', lines: [
+  { itemId: 'dylan-crispix', bought: true, price: 3.99, qty: 2, unitPrice: 0.89, priceUnit: '100 g' },
+  { itemId: 'eggs-30-pack', bought: true, price: 7.49, qty: '' },
+  { itemId: 'tomato', bought: true, price: 2.10, qty: 1, unitPrice: 2.10, priceUnit: 'bushel' },
+  { itemId: 'onion', bought: false, price: 9.99, qty: 3 } ] } }]);
+assert.ok(r.results[0].ok, JSON.stringify(r.results)); assert.equal(r.results[0].total, 17.57); // 7.98 + 7.49 + 2.10, unbought ignored
+let pl = H({ key, action: 'pull', include: ['TripItems'] }).data;
+const q = pl.TripItems.filter(x => x.trip === 'T-20261220-qty1');
+assert.equal(q[0].line_total, 7.98); assert.equal(q[0].unit_price, 0.89); assert.equal(q[0].price_unit, '100 g');
+assert.equal(q[1].line_total, 7.49); assert.equal(q[2].unit_price, ''); assert.equal(q[2].price_unit, ''); assert.equal(q[3].line_total, '');
+assert.equal(pl.Trips.find(t => t.trip === 'T-20261220-qty1').receipt_total, 23.1);
+// price summary: last/lowest per-item price and unit price stats, small and always included
+r = ap([{ id: 'q2', type: 'finishTrip', ts: Date.now(), trip: { id: 'T-20261227-qty2', date: '2026-12-27', store: 'Maxi', lines: [
+  { itemId: 'dylan-crispix', bought: true, price: 4.49, qty: 1, unitPrice: 0.99, priceUnit: '100 g' } ] } }]);
+pl = H({ key, action: 'pull' }).data;
+assert.ok(!('TripItems' in pl));
+assert.deepEqual(JSON.parse(JSON.stringify(pl.priceStats['dylan-crispix'])), { lastPrice: 4.49, lowPrice: 3.99, n: 2, unit: '100 g', bestUnit: 0.89, lastUnit: 0.99, un: 2 });
+assert.equal(pl.priceStats['eggs-30-pack'].lastPrice, 7.49);
+assert.ok(!pl.priceStats['onion'] || pl.priceStats['onion'].lastPrice !== 9.99, 'unbought prices never count');
 // rows typed into the sheet by hand get ids (missing, invalid or repeated)
 sheets.Items.rows.push(['', 'Diapers size 3', 'Baby', true], ['Wipes!', 'Wipes', 'Baby', false], ['tomato', 'Tomato copy', 'Produce', false]);
 r = H({ key, action: 'pull' });

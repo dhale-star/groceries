@@ -147,57 +147,91 @@ try:
       page.click('[aria-label="Add item"]'); page.fill('#f-name', '=HYPERLINK("x")'); page.click('text=Save'); expect(page.locator('.status:visible')).to_have_text('Synced')
       check(any(str(v['item']).startswith("'=") for v in items_rows().values()), 'formula guarded')
 
-        # --- shopping mode ---
+      # --- rows typed into the sheet: odd aisle spelling, a row with its name cleared ---
+      def addrow(r): urllib.request.urlopen(urllib.request.Request(MOCK + '/addrow', data=json.dumps(r).encode(), method='POST'))
+      addrow(['', 'Oat bars', ' other ', True]); addrow(['blank-row', '', 'Pantry', True])
+      page.click('.status:visible'); expect(page.locator('.status:visible')).to_have_text('Synced')
+      check(page.locator('.row .name:text-is("")').count() == 0, 'row with a cleared name is hidden')
+      # --- shopping mode ---
       page.click('.tab >> text=Shop'); expect(page.get_by_role('heading', name='Shopping')).to_be_visible()
-      expect(page.locator('#shop-store')).to_have_value('Maxi')
+      expect(page.locator('#shop-store')).to_have_value('Maxi'); expect(page.locator('.totalbox .sub')).to_have_text('Before tax')
       n_shop = page.locator('.shoprowitem').count(); check(n_shop >= 5, 'shopping list has needed items (%d)' % n_shop)
-      page.fill('[aria-label="Price paid for Eggs (30 pack)"]', '7.49')
+      page.fill('[aria-label="Price per item for Eggs (30 pack)"]', '7.49')
       expect(page.get_by_role('checkbox', name='In cart: Eggs (30 pack)')).to_have_attribute('aria-checked', 'true')
-      expect(page.locator('.tag.good')).to_have_text('Best price or better')
-      page.get_by_role('checkbox', name='In cart: Tomato').click()
+      expect(page.locator('.tag.good').first).to_have_text('Best price or better')
+      check(page.locator('.group.cart').count() == 0, 'row does not jump while you are still typing')
+      page.get_by_role('checkbox', name='In cart: Tomato').click()          # tapping the circle moves it right away
+      expect(page.locator('.group.cart h2')).to_have_text('In cart (2)')    # eggs moved too once you left its field
+      check(page.locator('.shop .group').last.get_attribute('class') == 'group cart', 'In cart is the last section')
       page.fill('#shop-quick', 'Birthday candles'); page.click('.quickadd >> text=Add')
-      expect(page.locator('.shoprowitem .name', has_text='Birthday candles')).to_be_visible()
-      page.fill('[aria-label="Price paid for Birthday candles"]', '3')
+      check(page.locator('.shop .group h2').first.text_content() == 'No aisle', 'no-aisle items come first')
+      check(page.locator('.shop .group').first.locator('.name', has_text='Oat bars').count() == 1, 'aisle typed as " other " counts as no aisle')
+      page.fill('[aria-label="Price per item for Birthday candles"]', '3')
       expect(page.locator('.total')).to_have_text('$10.49'); ok += 1
-      page.fill('[aria-label="Price paid for Valerie Greek Yogurt"]', '9.50')
-      expect(page.locator('.tag.high')).to_have_text('Above typical')
+      # quantity multiplies the per-item price
+      page.click('[aria-label="Eggs (30 pack), show quantity and unit price"]')
+      page.click('[aria-label="One more Eggs (30 pack)"]')
+      expect(page.locator('.calc', has_text='2 \u00d7 $7.49 = $14.98')).to_be_visible()
+      expect(page.locator('.total')).to_have_text('$17.98'); ok += 1
+      page.click('[aria-label="One more Eggs (30 pack)"]'); page.click('[aria-label="One less Eggs (30 pack)"]')
+      page.click('[aria-label="One less Eggs (30 pack)"]'); page.click('[aria-label="One less Eggs (30 pack)"]')  # can't go below 1
+      expect(page.locator('.total')).to_have_text('$10.49'); page.click('[aria-label="One more Eggs (30 pack)"]')
+      expect(page.locator('.total')).to_have_text('$17.98'); ok += 1
+      expect(page.locator('.hist', has_text='No price history yet')).to_be_visible()
+      page.fill('[aria-label="Unit price for Eggs (30 pack)"]', '0.25'); page.select_option('[aria-label="Unit for Eggs (30 pack)"]', 'each')
+      page.fill('[aria-label="Price per item for Valerie Greek Yogurt"]', '9.50')
+      expect(page.locator('.tag.high').first).to_have_text('Above typical')
       page.get_by_role('checkbox', name='In cart: Valerie Greek Yogurt').click()   # changed mind: not bought
-      expect(page.locator('.total')).to_have_text('$10.49'); ok += 1
+      expect(page.locator('.total')).to_have_text('$17.98'); ok += 1
       page.screenshot(path=os.path.join(HERE, 'shot-shop.png'))
-      # trip survives closing the app
+      # trip survives closing the app (quantity and unit price too)
       page.reload(); wire(page)
       expect(page.get_by_role('heading', name='Shopping')).to_be_visible()
-      expect(page.locator('[aria-label="Price paid for Eggs (30 pack)"]')).to_have_value('7.49'); expect(page.locator('.total')).to_have_text('$10.49'); ok += 1
+      expect(page.locator('[aria-label="Price per item for Eggs (30 pack)"]')).to_have_value('7.49'); expect(page.locator('.total')).to_have_text('$17.98')
+      page.click('[aria-label="Eggs (30 pack), show quantity and unit price"]')
+      expect(page.locator('[aria-label="Unit price for Eggs (30 pack)"]')).to_have_value('0.25'); expect(page.locator('.qtyval')).to_have_text('2'); ok += 1
       # a sync while typing doesn't wipe what you're typing
-      page.click('[aria-label="Price paid for Hummus"]'); page.keyboard.type('6.')
+      page.click('[aria-label="Price per item for Hummus"]'); page.keyboard.type('6.')
       page.evaluate('Store.sync()'); page.wait_for_timeout(600); page.keyboard.type('99')
-      expect(page.locator('[aria-label="Price paid for Hummus"]')).to_have_value('6.99'); expect(page.locator('.total')).to_have_text('$17.48'); ok += 1
-      page.click('.finish'); expect(page.locator('.bigtotal')).to_have_text('$17.48')
+      expect(page.locator('[aria-label="Price per item for Hummus"]')).to_have_value('6.99'); expect(page.locator('.total')).to_have_text('$24.97'); ok += 1
+      page.click('.finish'); expect(page.locator('.bigtotal')).to_have_text('$24.97')
+      page.fill('#f-receipt', 'abc'); page.click('text=Save trip'); expect(page.locator('.sheet .error')).to_contain_text('receipt total'); ok += 1
+      page.fill('#f-receipt', '26.00'); expect(page.locator('.sheet p', has_text='Tax and fees: $1.03')).to_be_visible()
       page.screenshot(path=os.path.join(HERE, 'shot-finish.png'))
       page.get_by_role('switch', name='Keep Birthday candles on the list').click()
-      page.click('text=Save trip'); expect(page.locator('.toast')).to_contain_text('Trip saved'); expect(page.locator('.status:visible')).to_have_text('Synced')
-      st = get('/state')['sheets']; trips = st['Trips'][1:]; ti = st['TripItems'][1:]
-      check(len(trips) == 1 and trips[0][2] == 'Maxi' and trips[0][3] == 17.48 and trips[0][5] == 'Dylan', 'trip row %r' % trips)
+      page.click('text=Save trip'); expect(page.locator('.toast')).to_contain_text('Trip saved \u00b7 $26.00'); expect(page.locator('.status:visible')).to_have_text('Synced')
+      st = get('/state')['sheets']; th = st['Trips'][0]; trips = [dict(zip(th, r)) for r in st['Trips'][1:]]
+      ih = st['TripItems'][0]; ti = [dict(zip(ih, r)) for r in st['TripItems'][1:]]
+      check(len(trips) == 1 and trips[0]['store'] == 'Maxi' and trips[0]['total'] == 24.97 and trips[0]['receipt_total'] == 26 and trips[0]['by'] == 'Dylan', 'trip row %r' % trips)
       check(len(ti) == n_shop + 1, 'one line per shopping item (%d vs %d)' % (len(ti), n_shop + 1))
       rows = items_rows()
       check(rows['eggs-30-pack']['need'] is False and rows['tomato']['need'] is False and rows['hummus']['need'] is False, 'bought switched off')
       check(rows['valerie-greek-yogurt']['need'] is True, 'not bought stays on')
       cand = [v for v in rows.values() if v['item'] == 'Birthday candles'][0]
       check(cand['archived'] is True, 'one-off not kept')
-      eggs_line = [r for r in ti if r[2] == 'eggs-30-pack'][0]; check(eggs_line[3] is True and eggs_line[4] == 7.49, 'eggs line %r' % eggs_line)
-      vy = [r for r in ti if r[2] == 'valerie-greek-yogurt'][0]; check(vy[3] is False and vy[4] == '', 'unbought line has no price %r' % vy)
+      e = [r for r in ti if r['item_id'] == 'eggs-30-pack'][0]
+      check(e['bought'] is True and e['price'] == 7.49 and e['qty'] == 2 and e['line_total'] == 14.98 and e['unit_price'] == 0.25 and e['price_unit'] == 'each', 'eggs line %r' % e)
+      vy = [r for r in ti if r['item_id'] == 'valerie-greek-yogurt'][0]; check(vy['bought'] is False and vy['price'] == '' and vy['line_total'] == '', 'unbought line %r' % vy)
       expect(page.get_by_role('heading', name='Groceries')).to_be_visible()
 
-      # --- finishing a trip with no signal, then reconnecting ---
-      page.get_by_role('switch', name='Need Carrot').click(); expect(page.locator('.status:visible')).to_have_text('Synced')
+      # --- next trip: history shows up, unit price compared; finished with no signal ---
+      page.get_by_role('switch', name='Need Carrot').click(); page.get_by_role('switch', name='Need Eggs (30 pack)').click()
+      expect(page.locator('.status:visible')).to_have_text('Synced')
       offline['on'] = True
-      page.click('.tab >> text=Shop'); page.fill('[aria-label="Price paid for Carrot"]', '2.10')
+      page.click('.tab >> text=Shop'); page.fill('[aria-label="Price per item for Carrot"]', '2.10')
+      page.click('[aria-label="Eggs (30 pack), show quantity and unit price"]')
+      expect(page.locator('.hist')).to_contain_text('Last paid $7.49'); expect(page.locator('.hist')).to_contain_text('best $0.25/each')
+      expect(page.locator('[aria-label="Unit for Eggs (30 pack)"]')).to_have_value('each')
+      page.fill('[aria-label="Unit price for Eggs (30 pack)"]', '0.24'); expect(page.locator('.details .tag')).to_have_text('Best unit price yet')
+      page.fill('[aria-label="Unit price for Eggs (30 pack)"]', '0.30'); expect(page.locator('.details .tag')).to_have_text('Pricier than last time'); ok += 1
+      page.fill('[aria-label="Price per item for Eggs (30 pack)"]', '8.99')
       page.click('#shop-store'); page.select_option('#shop-store', '__new'); page.fill('#shop-newstore', 'Costco'); page.press('#shop-newstore', 'Enter')
       page.click('.finish'); page.click('text=Save trip')
       expect(page.locator('.status:visible')).to_contain_text('Offline')
       check(page.get_by_role('switch', name='Need Carrot').get_attribute('aria-checked') == 'false', 'switched off locally while offline')
       offline['on'] = False; page.click('.status:visible'); expect(page.locator('.status:visible')).to_have_text('Synced')
-      st = get('/state')['sheets']; check(len(st['Trips']) == 3 and st['Trips'][2][2] == 'Costco' and st['Trips'][2][3] == 2.1, 'offline trip synced %r' % st['Trips'])
+      st = get('/state')['sheets']; t2 = dict(zip(st['Trips'][0], st['Trips'][2]))
+      check(len(st['Trips']) == 3 and t2['store'] == 'Costco' and t2['total'] == 11.09 and t2['receipt_total'] == '', 'offline trip synced %r' % t2)
       check(any(r[0] == 'Costco' for r in st['Stores']), 'new store saved')
 
       # --- settings + disconnect ---
