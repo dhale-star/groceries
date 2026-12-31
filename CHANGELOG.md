@@ -4,6 +4,16 @@ Versions follow MAJOR.MINOR.PATCH. The app version lives in two places that must
 `APP_VERSION` in `app.js` and `VERSION` in `sw.js`. The backend has its own `VERSION` in `apps-script/Code.gs`.
 Each release gets a commit message starting with the version (e.g. `app 1.1.0: shopping mode`) and a GitHub tag.
 
+## App 1.3.0 + Backend 1.4.0 (2026-12-31)
+- Fix: a priced item no longer jumps into "In cart" while you're changing its quantity. An item whose details are
+  open stays in place; it moves when you close its details or start on another item. Tapping the circle still moves it at once.
+- Settings › Aisles: reorder (up/down), rename (changes every item in that aisle; renaming onto an existing aisle merges),
+  add, and delete (its items go to No aisle). Backed by a new one-column Aisles tab, seeded from the current order.
+  List and Shop follow this order; an aisle typed in an item's form is added to the end. No aisle stays first in Shop.
+- Backend speed: each tab is read once per request, the header check runs once per backend version, the price summary
+  is cached until the next trip, and a toggle takes 3 writes instead of 4 (six-month simulation: 27% fewer reads,
+  25% fewer writes).
+
 ## App 1.2.1 (2026-12-13)
 - List rows show "last paid $X" from your trip history
 - After a trip, an item with no typical price gets the price you paid as its typical; paying less than the item's

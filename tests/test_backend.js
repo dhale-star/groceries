@@ -10,6 +10,7 @@ function makeSheet(rows) {
     setValue: v => { while (s.rows.length < r) s.rows.push([]); s.rows[r - 1][c - 1] = v; },
     setValues: vals => vals.forEach((row, i) => row.forEach((v, j) => {
       while (s.rows.length < r + i) s.rows.push([]); s.rows[r - 1 + i][c - 1 + j] = v; })),
+    clearContent: () => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) if (s.rows[r - 1 + i]) s.rows[r - 1 + i][c - 1 + j] = ''; },
     getValues: () => [s.rows[r - 1].slice(c - 1, c - 1 + nc)]
   });
   // normalise ragged rows to header width like a real sheet
@@ -27,7 +28,7 @@ const props = {}, cache = {}; let lockBusy = false;
 const ctx = {
   SpreadsheetApp: { getActive: () => ({ getSheetByName: n => sheets[n] || null, insertSheet: n => (sheets[n] = makeSheet([[]])), getSpreadsheetTimeZone: () => 'America/Toronto' }) },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, getProperties: () => ({ ...props }), setProperty: (k, v) => props[k] = v }) },
-  CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => cache[k] = v }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => cache[k] = v, remove: k => { delete cache[k]; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => !lockBusy, releaseLock() {} }) },
   ContentService: { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: 'json' } },
   Utilities: { getUuid: () => require('crypto').randomUUID(), formatDate: d => d.toISOString() },
@@ -176,4 +177,59 @@ assert.ok(post(JSON.stringify({ key, action: 'pull' })).ok);
 assert.deepEqual(JSON.parse(vm.runInContext('doGet', ctx)().text), { ok: true });
 vm.runInContext('securityStatus()', ctx); assert.ok(/attempts in the last 6 hours: 4/.test(ctx._log), ctx._log);
 vm.runInContext('testSetup()', ctx); assert.ok(/items=79/.test(ctx._log), ctx._log);
+
+// ---------- 1.4.0: aisles ----------
+let pa = H({ key, action: 'pull' }).data;
+assert.ok(Array.isArray(pa.Aisles) && pa.Aisles.length >= 10, 'Aisles tab seeded from items: ' + JSON.stringify(pa.Aisles));
+assert.equal(pa.Aisles[0], 'Produce & deli'); assert.ok(!pa.Aisles.some(a => /^other$/i.test(a)));
+assert.deepEqual(sheets.Aisles.rows[0], ['aisle']);
+const orig = pa.Aisles.slice();
+// reorder: move Frozen to the top; aisles left out but still used are kept at the end
+r = ap([{ id: 'a1', type: 'aisles', ts: Date.now(), order: ['Frozen', 'Produce & deli', ' frozen ', '=bad', 'Other', ''] }]);
+assert.ok(r.results[0].ok, JSON.stringify(r.results));
+assert.equal(r.data.Aisles[0], 'Frozen'); assert.equal(r.data.Aisles[1], 'Produce & deli'); assert.equal(r.data.Aisles[2], "'=bad");
+assert.ok(orig.every(a => r.data.Aisles.includes(a)), 'nothing in use was dropped');
+r = ap([{ id: 'a1b', type: 'aisles', ts: Date.now(), order: orig }]); assert.deepEqual(r.data.Aisles.slice(0, orig.length), orig);
+assert.ok(r.data.Aisles.includes('Baby') && r.data.Aisles.includes('Produce'), 'aisles used by hand-typed rows kept');
+r = ap([{ id: 'a1c', type: 'deleteAisle', ts: Date.now(), name: "'=bad" }]); assert.ok(!r.data.Aisles.includes("'=bad"));
+// rename applies to every item, keeps its place
+const hh = orig.find(a => /household/i.test(a));
+const nHH = r.data.Items.filter(i => i.aisle === hh).length; assert.ok(nHH > 3);
+r = ap([{ id: 'a2', type: 'renameAisle', ts: Date.now(), from: hh, to: 'Toiletries' }]);
+assert.equal(r.results[0].moved, nHH);
+assert.equal(r.data.Items.filter(i => i.aisle === 'Toiletries').length, nHH); assert.equal(r.data.Items.filter(i => i.aisle === hh).length, 0);
+assert.equal(r.data.Aisles.indexOf('Toiletries'), orig.indexOf(hh));
+// a change to an item's aisle made before the rename (older timestamp) can't undo it
+const oneT = r.data.Items.find(i => i.aisle === 'Toiletries');
+r = ap([{ id: 'a3', type: 'set', ts: Date.now() - 60000, itemId: oneT.id, field: 'aisle', value: hh }]); assert.equal(r.results[0].applied, false);
+// rename onto an existing aisle merges (keeps the other's place); case-only rename works
+const nP = r.data.Items.filter(i => i.aisle === 'Pantry').length, nC = r.data.Items.filter(i => i.aisle === 'Canned goods').length;
+r = ap([{ id: 'a4', type: 'renameAisle', ts: Date.now(), from: 'canned goods', to: 'Pantry' }]);
+assert.equal(r.data.Items.filter(i => i.aisle === 'Pantry').length, nP + nC); assert.ok(!r.data.Aisles.includes('Canned goods'));
+assert.equal(r.data.Aisles.filter(a => a === 'Pantry').length, 1);
+r = ap([{ id: 'a5', type: 'renameAisle', ts: Date.now(), from: 'Pantry', to: 'PANTRY' }]); assert.ok(r.data.Aisles.includes('PANTRY') && !r.data.Aisles.includes('Pantry'));
+// delete: items go to No aisle
+const nF = r.data.Items.filter(i => i.aisle === 'Frozen').length;
+r = ap([{ id: 'a6', type: 'deleteAisle', ts: Date.now(), name: 'Frozen' }]);
+assert.equal(r.results[0].moved, nF); assert.ok(!r.data.Aisles.includes('Frozen')); assert.equal(r.data.Items.filter(i => i.aisle === 'Frozen').length, 0);
+// add an empty aisle; bad input refused
+r = ap([{ id: 'a7', type: 'aisles', ts: Date.now(), order: r.data.Aisles.concat(['Seasonal']) }]); assert.equal(r.data.Aisles.slice(-1)[0], 'Seasonal');
+r = ap([{ id: 'a8', type: 'renameAisle', ts: Date.now(), from: '', to: 'X' }, { id: 'a9', type: 'aisles', order: 'nope' },
+        { id: 'a10', type: 'aisles', order: new Array(61).fill('x') }, { id: 'a11', type: 'renameAisle', from: 'Baby', to: '   ' }]);
+assert.deepEqual(r.results.map(x => x.ok), [false, false, false, false]);
+// an item added in an aisle not in the tab still shows up in the order (kept at the end on the next reorder)
+r = ap([{ id: 'a12', type: 'add', ts: Date.now(), item: { id: 'cat-food-x1', name: 'Cat food', aisle: 'Pets' } }]);
+r = ap([{ id: 'a13', type: 'aisles', ts: Date.now(), order: ['Baby'] }]); assert.equal(r.data.Aisles[0], 'Baby'); assert.ok(r.data.Aisles.includes('Pets'));
+// ---------- 1.4.0: price summary cache ----------
+delete cache.priceStats; H({ key, action: 'pull' }); assert.ok(cache.priceStats, 'summary cached');
+const statsBefore = JSON.parse(cache.priceStats);
+r = ap([{ id: 'c1', type: 'finishTrip', ts: Date.now(), trip: { id: 'T-20270103-cch1', date: '2027-01-03', store: 'Maxi', lines: [{ itemId: 'dylan-crispix', bought: true, price: 2.99, qty: 1 }] } }]);
+assert.equal(r.data.priceStats['dylan-crispix'].lowPrice, 2.99, 'cache refreshed after a trip'); assert.notEqual(statsBefore['dylan-crispix'].lowPrice, 2.99);
+// ---------- 1.4.0: one-time schema check per version ----------
+let headerReads = 0; const gr = sheets.Stores.getRange; sheets.Stores.getRange = (...a) => { if (a[0] === 1) headerReads++; return gr(...a); };
+H({ key, action: 'pull' }); H({ key, action: 'pull' }); assert.equal(headerReads, 0, 'headers not re-checked every sync');
+props.READY_VERSION = 'old'; H({ key, action: 'pull' }); assert.equal(headerReads, 1, 'checked once after a new version');
+sheets.Stores.getRange = gr;
+// a missing tab is recreated on the spot
+delete sheets.Aisles; r = H({ key, action: 'pull' }); assert.ok(r.ok && r.data.Aisles.length > 3, 'Aisles recreated and reseeded');
 console.log('ALL TESTS PASSED');

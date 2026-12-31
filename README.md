@@ -11,6 +11,7 @@ this site is just the app. Works offline in the store and syncs when there's sig
 | `sw.js` | Keeps the app available offline. **Bump `VERSION` on every release** |
 | `manifest.webmanifest`, `icons/` | Home-screen name and icon |
 | `apps-script/Code.gs` | Copy of the backend (lives in the sheet under Extensions > Apps Script) |
+| `CHANGELOG.md` | What changed in each version |
 | `tests/` | Automated tests (backend + full app in a headless browser) |
 
 ## Security

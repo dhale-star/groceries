@@ -17,15 +17,16 @@ function makeSheet(rows) {
   const s = { rows };
   const width = () => Math.max(...s.rows.map(r => r.length));
   s.getLastColumn = width;
-  s.getDataRange = () => ({ getValues: () => { const w = width(); return s.rows.map(r => { const x = r.slice(); while (x.length < w) x.push(''); return x.map(v => v === undefined ? '' : v); }); } });
+  s.getDataRange = () => ({ getValues: () => { reads++; const w = width(); return s.rows.map(r => { const x = r.slice(); while (x.length < w) x.push(''); return x.map(v => v === undefined ? '' : v); }); } });
   s.getRange = (r, c, nr = 1, nc = 1) => ({
     setValue: v => { writes++; while (s.rows.length < r) s.rows.push([]); s.rows[r - 1][c - 1] = v; },
     setValues: vals => { writes++; vals.forEach((row, i) => row.forEach((v, j) => { while (s.rows.length < r + i) s.rows.push([]); s.rows[r - 1 + i][c - 1 + j] = v; })); },
+    clearContent: () => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) if (s.rows[r - 1 + i]) s.rows[r - 1 + i][c - 1 + j] = ''; },
     getValues: () => [s.rows[r - 1].slice(c - 1, c - 1 + nc)]
   });
   return s;
 }
-let writes = 0;
+let writes = 0, reads = 0;
 const sheets = {
   Items: makeSheet(JSON.parse(JSON.stringify(items0))),
   TripItems: makeSheet([['date', 'trip', 'item_id', 'bought', 'price', 'qty', 'unit', 'store', 'by', 'note']]),
@@ -36,7 +37,7 @@ const props = {}, cache = {};
 const be = {
   SpreadsheetApp: { getActive: () => ({ getSheetByName: n => sheets[n] || null, insertSheet: n => (sheets[n] = makeSheet([[]])), getSpreadsheetTimeZone: () => 'America/Toronto' }) },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, getProperties: () => ({ ...props }), setProperty: (k, v) => { props[k] = v; } }) },
-  CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
   ContentService: { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: 'json' } },
   Utilities: { getUuid: () => crypto.randomUUID(), formatDate: d => d.toISOString() },
@@ -291,7 +292,7 @@ function verify() {
   const spend = {}; Trips.forEach(t => { const m = String(t.date).slice(0, 7); spend[m] = Math.round(((spend[m] || 0) + t.total) * 100) / 100; });
   return { checks: res, classes, classAgreement: Math.round(agree / judged * 100) + '% of ' + judged + ' items',
     classAgreementBoughtOnlyMin3: Math.round(agree2 / judged2 * 100) + '% of ' + judged2 + ' items (' + unlabeled + ' not labelled yet)',
-    trips: Trips.length, lines: TI.length, items: Items.length, backendCalls: calls, sheetWrites: writes,
+    trips: Trips.length, lines: TI.length, items: Items.length, backendCalls: calls, sheetWrites: writes, sheetReads: reads,
     normalPullKB: Math.round(maxPull / 1024), pullWithHistoryKB: Math.round(allPull / 1024), monthlySpend: spend };
 }
 

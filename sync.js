@@ -38,12 +38,17 @@ const Store = (() => {
     return json;
   }
 
+  // blank and any spelling of "other" mean no aisle
+  function aisleKey(a) { const t = String(a == null ? '' : a).trim(); return !t || t.toLowerCase() === 'other' ? '' : t.toLowerCase(); }
+
   // Server data with not-yet-sent changes applied on top, so taps show instantly.
   function view() {
     if (!server) return null;
     // a row whose name was cleared in the sheet isn't shown
     const items = server.Items.filter(i => String(i.item == null ? '' : i.item).trim()).map(i => Object.assign({}, i));
     const trips = (server.Trips || []).slice();
+    // aisle order from the Aisles tab (null with a backend older than 1.4.0: the app then orders by items)
+    let aisles = Array.isArray(server.Aisles) ? server.Aisles.slice() : null;
     const byId = new Map(items.map(i => [i.id, i]));
     for (const c of queue) {
       if (c.type === 'set') {
@@ -59,9 +64,22 @@ const Store = (() => {
         c.trip.lines.forEach(l => { const it = byId.get(l.itemId); if (it && l.bought) it.need = false; });
         const total = c.trip.lines.reduce((s, l) => s + (l.bought && typeof l.price === 'number' ? l.price * (Number(l.qty) > 0 ? Number(l.qty) : 1) : 0), 0);
         trips.push({ trip: c.trip.id, date: c.trip.date, store: c.trip.store, total: Math.round(total * 100) / 100, items: c.trip.lines.length, pending: true });
+      } else if (c.type === 'aisles') {
+        const seen = new Set(), list = [];
+        c.order.concat(aisles || []).forEach(a => { const k = aisleKey(a); if (k && !seen.has(k)) { seen.add(k); list.push(String(a).trim()); } });
+        aisles = list;
+      } else if (c.type === 'renameAisle' || c.type === 'deleteAisle') {
+        // what the server will do: move every item, and rename (or merge, or drop) the aisle in the list
+        const fromK = aisleKey(c.type === 'deleteAisle' ? c.name : c.from), to = c.type === 'deleteAisle' ? '' : String(c.to).trim(), toK = aisleKey(to);
+        items.forEach(it => { if (aisleKey(it.aisle) === fromK) it.aisle = to; });
+        if (aisles) {
+          const exists = toK && toK !== fromK && aisles.some(a => aisleKey(a) === toK);
+          aisles = aisles.flatMap(a => aisleKey(a) !== fromK ? [a] : (toK && !exists ? [to] : []));
+          if (toK && !aisles.some(a => aisleKey(a) === toK)) aisles.push(to);
+        }
       }
     }
-    return { items, stores: server.Stores || [], trips, tripItems: server.TripItems || [], priceStats: server.priceStats || {} };
+    return { items, aisles, stores: server.Stores || [], trips, tripItems: server.TripItems || [], priceStats: server.priceStats || {} };
   }
 
   function change(c) {

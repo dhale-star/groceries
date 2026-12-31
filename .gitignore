@@ -1,0 +1,7 @@
+tests/shot-*.png
+*.xlsx
+items.json
+state*.json
+node_modules/
+__pycache__/
+.DS_Store

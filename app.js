@@ -1,11 +1,11 @@
 'use strict';
 // Groceries app UI. All text from the sheet is inserted as text (never as HTML).
 (() => {
-  const APP_VERSION = '1.2.1';
+  const APP_VERSION = '1.3.0';
   const UNITS = [['', 'None'], ['each', 'Each'], ['lb', 'lb'], ['100 g', '100 g'], ['100 ml', '100 ml']];
   const TRIP_KEY = 'gro.trip';
   const root = document.getElementById('app');
-  const ui = { tab: 'list', filter: 'all', q: '', screen: null, sheet: null, shopDirty: false, expanded: new Set() };
+  const ui = { tab: 'list', filter: 'all', q: '', screen: null, sheet: null, shopDirty: false, expanded: new Set(), canon: new Map() };
   const els = {};
   let trip = loadTrip(); // { id, store, started, lines: { itemId: { got, price, qty, unitPrice, priceUnit } }, added: [itemId] }
 
@@ -42,7 +42,8 @@
   const isNum = v => v !== '' && v != null && isFinite(Number(v));
   const money = n => '$' + Number(n).toFixed(2);
   const unitSuffix = u => (!u || u === 'each') ? '' : '/' + u;
-  const aisleOf = i => { const a = String(i.aisle == null ? '' : i.aisle).trim(); return !a || a.toLowerCase() === 'other' ? 'Other' : a; };
+  // 'Other' = no aisle. Spellings that differ only in letter case show under the Aisles list's spelling.
+  const aisleOf = i => { const a = String(i.aisle == null ? '' : i.aisle).trim(); return !a || a.toLowerCase() === 'other' ? 'Other' : (ui.canon.get(a.toLowerCase()) || a); };
   const sortKey = i => isNum(i.sort) ? Number(i.sort) : 1e9; // rows typed into the sheet without a sort go last
   const bySort = (a, b) => sortKey(a) - sortKey(b);
 
@@ -129,6 +130,13 @@
     els.storeNew = h('input', { id: 'shop-newstore', placeholder: 'Store name', maxlength: '40', hidden: true, 'aria-label': 'New store name',
       onchange: () => { const n = els.storeNew.value.trim(); if (n) setStore(n); } });
     els.shopList = h('main', { class: 'list shop', onfocusout: () => { if (ui.shopDirty) scheduleShop(); } });
+    const startOn = e => {
+      const rowEl = e.target.closest && e.target.closest('[data-id]'); if (!rowEl) return;
+      let closed = false;
+      ui.expanded.forEach(id => { if (id !== rowEl.dataset.id) { ui.expanded.delete(id); closed = true; } });
+      if (closed) { ui.shopDirty = true; scheduleShop(); }
+    };
+    els.shopList.addEventListener('focusin', startOn); els.shopList.addEventListener('click', startOn, true);
     els.quick = h('input', { id: 'shop-quick', placeholder: 'Add something not on the list', autocomplete: 'off', maxlength: '80', enterkeyhint: 'done', 'aria-label': 'Add an item to this trip' });
     els.finishBtn = h('button', { type: 'button', class: 'primary finish', onclick: openFinish });
     els.discard = h('button', { type: 'button', class: 'link small', text: 'Discard trip', onclick: discardTrip });
@@ -196,10 +204,14 @@
     if (ui.tab === 'list') renderList(); else if (now === true) renderShop(); else renderShopSoon();
   }
 
-  function aisleOrder(items) {
+  // Aisles in store order: the Aisles list first (Settings › Aisles), then any other aisle an item uses, 'Other' last.
+  function aisleOrder(v) {
+    ui.canon = new Map((v.aisles || []).map(a => [String(a).trim().toLowerCase(), String(a).trim()]));
     const first = new Map();
-    items.forEach(i => { const a = aisleOf(i); const s = sortKey(i); if (!first.has(a) || s < first.get(a)) first.set(a, s); });
-    return [...first.keys()].sort((a, b) => first.get(a) - first.get(b));
+    v.items.forEach(i => { const a = aisleOf(i); const s = sortKey(i); if (!first.has(a) || s < first.get(a)) first.set(a, s); });
+    const listed = (v.aisles || []).map(a => String(a).trim()).filter(a => a && a.toLowerCase() !== 'other');
+    const rest = [...first.keys()].filter(a => a !== 'Other' && !ui.canon.has(a.toLowerCase())).sort((a, b) => first.get(a) - first.get(b));
+    return listed.concat(rest, first.has('Other') ? ['Other'] : []);
   }
 
   function renderList() {
@@ -211,7 +223,7 @@
     const active = v.items.filter(i => !isOn(i.archived) && match(i) && (ui.filter === 'all' || isOn(i.need)));
     const removed = q ? v.items.filter(i => isOn(i.archived) && match(i)) : [];
     const out = [];
-    aisleOrder(v.items).forEach(a => {
+    aisleOrder(v).forEach(a => {
       const rows = active.filter(i => aisleOf(i) === a).sort(bySort);
       if (rows.length) out.push(h('section', { class: 'group' }, h('h2', { text: a }), h('div', { class: 'card' }, rows.map(i => row(i, v.priceStats)))));
     });
@@ -322,9 +334,10 @@
     if (!v) { els.shopList.replaceChildren(h('p', { class: 'empty', text: 'Loading your list…' })); return; }
     renderStoreSelect(v);
     const items = shopItems(v);
-    const got = i => !!(trip && trip.lines[i.id] && trip.lines[i.id].got);
+    // an item whose details panel is open stays where it is, even once priced, so you can finish editing it
+    const got = i => !!(trip && trip.lines[i.id] && trip.lines[i.id].got) && !ui.expanded.has(i.id);
     // no aisle first (easy to forget), then aisles in store order, then what's already in the cart
-    const order = aisleOrder(v.items).filter(a => a !== 'Other');
+    const order = aisleOrder(v).filter(a => a !== 'Other');
     order.unshift('Other');
     const out = [];
     order.forEach(a => {
@@ -358,7 +371,7 @@
     const open = ui.expanded.has(i.id);
     const badge = h('span', { class: 'tag', hidden: true });
     const calc = h('span', { class: 'meta calc' });
-    const r = h('div', { class: 'row shoprowitem' + (l.got ? ' got' : '') + (open ? ' open' : '') });
+    const r = h('div', { class: 'row shoprowitem' + (l.got ? ' got' : '') + (open ? ' open' : ''), 'data-id': i.id });
     const cur = () => (trip && trip.lines[i.id]) || l;
     const refresh = () => {
       const x = cur(), b = badgeFor(i, x), q = qtyOf(i, x), p = priceOf(x);
@@ -367,7 +380,7 @@
       calc.hidden = !calc.textContent;
     };
     const check = h('button', { type: 'button', class: 'check', role: 'checkbox', 'aria-checked': String(!!l.got), 'aria-label': 'In cart: ' + i.item,
-      onclick: () => { const x = line(i.id); x.got = !x.got; saveTrip(); renderShop(); } },
+      onclick: () => { const x = line(i.id); x.got = !x.got; ui.expanded.delete(i.id); saveTrip(); renderShop(); } },
       h('span', { class: 'box' }, icon('check')));
     const price = h('input', { class: 'price', inputmode: 'decimal', autocomplete: 'off', value: l.price || '',
       placeholder: isNum(i.typical) && (!i.unit || i.unit === 'each') ? Number(i.typical).toFixed(2) : '0.00',
@@ -534,7 +547,7 @@
   function openItem(it, presetName) {
     const v = Store.view(); if (!v) return;
     const isNew = !it;
-    const aisles = aisleOrder(v.items);
+    const aisles = aisleOrder(v).filter(a => a !== 'Other');
     const st = {
       name: isNew ? (presetName || '') : String(it.item), aisle: isNew ? '' : aisleOf(it), unit: isNew ? '' : String(it.unit || ''),
       typical: isNew ? '' : (isNum(it.typical) ? it.typical : ''), best: isNew ? '' : (isNum(it.best) ? it.best : ''),
@@ -579,11 +592,13 @@
           }
           Store.change({ type: 'add', item: { id: slug(nm), name: vals.name, aisle: vals.aisle, unit: vals.unit, typical: vals.typical,
             best: vals.best, qty: vals.qty, note: vals.note, need: vals.need } });
+          addAisleIfNew(v, vals.aisle);
           closeSheet(); toast('Added ' + nm);
         } else {
           const old = { name: String(it.item), aisle: aisleOf(it), unit: String(it.unit || ''), typical: isNum(it.typical) ? Number(it.typical) : '',
             best: isNum(it.best) ? Number(it.best) : '', qty: isNum(it.qty) ? Number(it.qty) : '', note: String(it.note || ''), need: isOn(it.need) };
           Object.keys(vals).forEach(f => { if (vals[f] !== old[f]) Store.change({ type: 'set', itemId: it.id, field: f, value: vals[f] }); });
+          addAisleIfNew(v, vals.aisle);
           closeSheet();
         }
       } catch (x) { err.textContent = x.message; }
@@ -628,9 +643,82 @@
         h('dt', { text: 'Last synced' }), h('dd', { text: when }),
         h('dt', { text: 'Waiting to send' }), h('dd', { text: String(Store.pending) }),
         h('dt', { text: 'App version' }), h('dd', { text: APP_VERSION })),
+      h('button', { type: 'button', class: 'secondary', text: 'Aisles', onclick: openAisles }),
       h('button', { type: 'button', class: 'primary', text: 'Sync now', onclick: () => { Store.sync(); closeSheet(); } }),
       disc,
       h('p', { class: 'muted small', text: 'Disconnecting removes the link and key from this phone. Your list stays safe in the Google Sheet.' })));
+  }
+
+  // ---------- aisles (Settings › Aisles) ----------
+  function addAisleIfNew(v, a) {
+    const k = String(a || '').trim().toLowerCase();
+    if (!v.aisles || !k || k === 'other' || v.aisles.some(x => String(x).trim().toLowerCase() === k)) return;
+    Store.change({ type: 'aisles', order: aisleOrder(v).filter(x => x !== 'Other').concat(String(a).trim()) });
+  }
+
+  function openAisles() {
+    const v = Store.view(); if (!v) return;
+    const list = h('div', { class: 'aisles' });
+    const err = h('p', { class: 'error', role: 'alert' });
+    const addIn = h('input', { id: 'aisle-new', placeholder: 'New aisle name', maxlength: '40', autocomplete: 'off', enterkeyhint: 'done' });
+    let editing = null, armed = null;
+    const names = () => aisleOrder(Store.view()).filter(a => a !== 'Other');
+    const valid = nm => {
+      if (!nm) return 'Give the aisle a name.';
+      if (nm.toLowerCase() === 'other') return '“Other” means no aisle. Pick another name.';
+      return '';
+    };
+    function draw() {
+      const vv = Store.view(), all = names();
+      const count = a => vv.items.filter(i => aisleOf(i) === a).length;
+      list.replaceChildren(...all.map((a, n) => {
+        if (editing === a) {
+          const inp = h('input', { class: 'aisle-edit', value: a, maxlength: '40', 'aria-label': 'New name for ' + a, autocomplete: 'off', enterkeyhint: 'done' });
+          const save = () => {
+            const nm = inp.value.trim(), msg = valid(nm);
+            if (msg) { err.textContent = msg; return; }
+            editing = null; err.textContent = '';
+            if (nm !== a) {
+              const merge = all.find(x => x !== a && x.toLowerCase() === nm.toLowerCase());
+              Store.change({ type: 'renameAisle', from: a, to: merge || nm });
+              toast(merge ? 'Moved ' + a + ' into ' + merge : 'Renamed to ' + nm + ' on ' + count(a) + ' item' + (count(a) === 1 ? '' : 's'));
+            }
+            draw();
+          };
+          setTimeout(() => { inp.focus(); inp.select(); }, 30);
+          return h('form', { class: 'aisle-row editing', onsubmit: e => { e.preventDefault(); save(); } }, inp,
+            h('button', { type: 'submit', class: 'link strong', text: 'Save' }),
+            h('button', { type: 'button', class: 'link', text: 'Cancel', onclick: () => { editing = null; err.textContent = ''; draw(); } }));
+        }
+        const move = d => () => { const o = all.slice(); o.splice(n + d, 0, o.splice(n, 1)[0]); Store.change({ type: 'aisles', order: o }); armed = null; draw(); };
+        const del = h('button', { type: 'button', class: 'link danger-link', 'aria-label': 'Delete ' + a,
+          text: armed === a ? (count(a) ? 'Tap again: ' + count(a) + ' to No aisle' : 'Tap again') : 'Delete',
+          onclick: () => {
+            if (armed !== a) { armed = a; draw(); return; }
+            armed = null; Store.change({ type: 'deleteAisle', name: a }); toast('Deleted ' + a); draw();
+          } });
+        return h('div', { class: 'aisle-row' },
+          h('button', { type: 'button', class: 'aisle-name', 'aria-label': 'Rename ' + a, onclick: () => { editing = a; armed = null; draw(); } },
+            h('span', { class: 'name', text: a }), h('span', { class: 'meta', text: count(a) + ' item' + (count(a) === 1 ? '' : 's') + ' · tap to rename' })),
+          h('button', { type: 'button', class: 'stepbtn', 'aria-label': 'Move ' + a + ' up', text: '\u2191', disabled: n === 0, onclick: move(-1) }),
+          h('button', { type: 'button', class: 'stepbtn', 'aria-label': 'Move ' + a + ' down', text: '\u2193', disabled: n === all.length - 1, onclick: move(1) }),
+          del);
+      }));
+    }
+    const add = () => {
+      const nm = addIn.value.trim(), msg = valid(nm);
+      if (msg) { err.textContent = msg; return; }
+      if (names().some(x => x.toLowerCase() === nm.toLowerCase())) { err.textContent = nm + ' is already on the list.'; return; }
+      err.textContent = ''; Store.change({ type: 'aisles', order: names().concat(nm) }); addIn.value = ''; draw();
+    };
+    openSheet('Aisles', h('div', { class: 'form' },
+      h('div', { class: 'sheet-head' }, h('button', { type: 'button', class: 'link', text: 'Settings', onclick: openSettings }), h('h2', { text: 'Aisles' }),
+        h('button', { type: 'button', class: 'link strong', text: 'Done', onclick: closeSheet })),
+      v.aisles ? h('p', { class: 'muted small', text: 'Store order. Renaming changes every item in that aisle. Items with no aisle show first when shopping.' })
+        : h('p', { class: 'warn', text: 'Update the backend (Code.gs 1.4.0) to manage aisles.' }),
+      v.aisles ? list : null, err,
+      v.aisles ? h('form', { class: 'quickrow', onsubmit: e => { e.preventDefault(); add(); } }, addIn, h('button', { type: 'submit', class: 'pill', text: 'Add' })) : null));
+    if (v.aisles) draw();
   }
 
   // ---------- start ----------

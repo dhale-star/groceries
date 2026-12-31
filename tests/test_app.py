@@ -244,6 +244,51 @@ try:
       page.fill('input[type=search]', 'cocoa'); expect(page.locator('.row .meta', has_text='last paid $5.50')).to_be_visible()
       page.fill('input[type=search]', 'eggs (30'); expect(page.locator('.row .meta', has_text='last paid $8.99')).to_be_visible(); page.fill('input[type=search]', '')
 
+      # --- 1.3.0: priced item stays put while its details are open (the cart-jump bug) ---
+      page.get_by_role('switch', name='Need Tomato').click(); page.get_by_role('switch', name='Need Onion').click()
+      expect(page.locator('.status:visible')).to_have_text('Synced')
+      page.click('.tab >> text=Shop')
+      page.fill('[aria-label="Price per item for Tomato"]', '2.49')
+      page.click('[aria-label="Tomato, show quantity and unit price"]')       # open details right after typing the price
+      page.wait_for_timeout(900)
+      check(page.locator('.group.cart [data-id="tomato"]').count() == 0, 'priced row stays out of the cart while details are open')
+      page.click('[aria-label="One more Tomato"]'); page.wait_for_timeout(900)
+      check(page.locator('.group.cart [data-id="tomato"]').count() == 0, 'still in place after changing quantity')
+      expect(page.locator('.calc', has_text='2 \u00d7 $2.49 = $4.98')).to_be_visible()
+      page.click('[aria-label="Price per item for Onion"]')                  # starting on another item closes Tomato's details
+      page.keyboard.type('1.99'); page.locator('#shop-quick').click(); page.wait_for_timeout(900)
+      check(page.locator('.group.cart [data-id="tomato"]').count() == 1, 'moves to In cart once you start another item')
+      page.click('[aria-label="Onion, show quantity and unit price"]'); page.wait_for_timeout(500)
+      check(page.locator('.group.cart [data-id="onion"]').count() == 0, 'opening details pulls it back out to edit')
+      page.click('[aria-label="Onion, show quantity and unit price"]'); page.wait_for_timeout(500)
+      check(page.locator('.group.cart [data-id="onion"]').count() == 1, 'closing details sends it to the cart')
+      page.click('.discard-link' if page.locator('.discard-link').count() else 'text=Discard trip'); page.click('text=Tap again to discard')
+      page.click('.tab >> text=List')
+
+      # --- 1.3.0: aisles in Settings ---
+      page.click('[aria-label=Settings]'); page.click('.sheet >> text=Aisles')
+      expect(page.locator('.aisle-row').first).to_contain_text('Produce & deli')
+      n_hh = sum(1 for v in items_rows().values() if v['aisle'] == 'Health & household')
+      page.click('[aria-label="Rename Health & household"]'); page.fill('.aisle-edit', 'Toiletries'); page.click('.aisle-row.editing >> text=Save')
+      expect(page.locator('.toast')).to_contain_text('on %d items' % n_hh)
+      page.click('[aria-label="Move Frozen up"]')
+      page.click('[aria-label="Delete Plant milk"]'); page.click('[aria-label="Delete Plant milk"]')
+      page.fill('#aisle-new', 'other'); page.click('.quickrow >> text=Add'); expect(page.locator('.sheet .error')).to_contain_text('no aisle')
+      page.fill('#aisle-new', 'Baby'); page.click('.quickrow >> text=Add')
+      page.screenshot(path=os.path.join(HERE, 'shot-aisles.png'))
+      page.click('.sheet >> text=Done'); expect(page.locator('.status:visible')).to_have_text('Synced')
+      rows = items_rows()
+      check(sum(1 for v in rows.values() if v['aisle'] == 'Toiletries') == n_hh and not any(v['aisle'] == 'Health & household' for v in rows.values()), 'rename applied to every item')
+      check(not any(v['aisle'] == 'Plant milk' for v in rows.values()), 'deleted aisle emptied')
+      al = [r[0] for r in get('/state')['sheets']['Aisles'][1:] if r and r[0]]
+      check('Toiletries' in al and 'Health & household' not in al and 'Plant milk' not in al and al[-1] == 'Baby', 'Aisles tab %r' % al)
+      check(al.index('Frozen') < al.index('Dairy & eggs'), 'Frozen moved up')
+      heads = [h.inner_text().lower() for h in page.locator('.list .group h2').all()]
+      check('toiletries' in heads and heads.index('frozen') < heads.index('dairy & eggs'), 'List follows the new order %r' % heads)
+      # Lina's phone picks it all up
+      lina.click('.status:visible'); expect(lina.locator('.status:visible')).to_have_text('Synced')
+      check('toiletries' in [h.inner_text().lower() for h in lina.locator('.list .group h2').all()], "Lina sees the rename")
+
       # --- settings + disconnect ---
       page.click('[aria-label=Settings]'); expect(page.locator('.facts')).to_contain_text('Connected')
       page.screenshot(path=os.path.join(HERE, 'shot-settings.png'))
