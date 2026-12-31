@@ -1,7 +1,7 @@
 'use strict';
 // Groceries app UI. All text from the sheet is inserted as text (never as HTML).
 (() => {
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.4.0';
   const UNITS = [['', 'None'], ['each', 'Each'], ['lb', 'lb'], ['100 g', '100 g'], ['100 ml', '100 ml']];
   const TRIP_KEY = 'gro.trip';
   const root = document.getElementById('app');
@@ -123,11 +123,11 @@
 
     // Shop view
     els.shopStatus = statusPill();
-    els.shopTotal = h('div', { class: 'total' });
-    els.shopProgress = h('div', { class: 'bar' }, h('div', { class: 'fill' }));
+    els.shopTotal = h('div', { class: 'total num' });
+    els.shopProgress = h('div', { class: 'strip', role: 'img' });
     els.shopCount = h('div', { class: 'sub' });
     els.storeSel = h('select', { id: 'shop-store', 'aria-label': 'Store', onchange: onStoreChange });
-    els.storeNew = h('input', { id: 'shop-newstore', placeholder: 'Store name', maxlength: '40', hidden: true, 'aria-label': 'New store name',
+    els.storeNew = h('input', { id: 'shop-newstore', class: 'newstore', placeholder: 'New store name', maxlength: '40', hidden: true, 'aria-label': 'New store name',
       onchange: () => { const n = els.storeNew.value.trim(); if (n) setStore(n); } });
     els.shopList = h('main', { class: 'list shop', onfocusout: () => { if (ui.shopDirty) scheduleShop(); } });
     const startOn = e => {
@@ -138,24 +138,23 @@
     };
     els.shopList.addEventListener('focusin', startOn); els.shopList.addEventListener('click', startOn, true);
     els.quick = h('input', { id: 'shop-quick', placeholder: 'Add something not on the list', autocomplete: 'off', maxlength: '80', enterkeyhint: 'done', 'aria-label': 'Add an item to this trip' });
-    els.finishBtn = h('button', { type: 'button', class: 'primary finish', onclick: openFinish });
+    els.finishBtn = h('button', { type: 'button', class: 'primary finish', hidden: true, onclick: openFinish });
     els.discard = h('button', { type: 'button', class: 'link small', text: 'Discard trip', onclick: discardTrip });
+    els.quickForm = h('form', { class: 'quickadd', onsubmit: e => { e.preventDefault(); quickAdd(); } }, els.quick, h('button', { type: 'submit', class: 'pill', text: 'Add' }));
     els.shopView = h('div', { class: 'view', hidden: true },
-      h('header', { class: 'top' },
+      h('header', { class: 'top shoptop' },
         h('div', { class: 'titlerow' },
-          h('div', null, h('h1', { text: 'Shopping' }),
-            h('div', { class: 'storerow' }, h('label', { for: 'shop-store', class: 'inline', text: 'Store' }), els.storeSel)),
-          h('div', { class: 'toprt col' }, els.shopStatus, h('div', { class: 'totalbox' }, h('div', { class: 'sub', text: 'Before tax' }), els.shopTotal))),
+          h('h1', { text: 'Shopping' }),
+          h('div', { class: 'storerow' }, h('label', { for: 'shop-store', class: 'inline', text: 'Store' }), els.storeSel),
+          h('div', { class: 'totalbox' }, h('div', { class: 'sub', text: 'Before tax' }), els.shopTotal)),
         els.storeNew, els.shopProgress,
-        h('div', { class: 'shoprow' }, els.shopCount, els.discard)),
-      els.shopList,
-      h('form', { class: 'quickadd', onsubmit: e => { e.preventDefault(); quickAdd(); } }, els.quick, h('button', { type: 'submit', class: 'pill', text: 'Add' })),
-      h('div', { class: 'finishbar' }, els.finishBtn));
+        h('div', { class: 'shoprow' }, els.shopCount, els.shopStatus, els.discard)),
+      els.shopList);
 
     // Tab bar
     els.tabList = h('button', { type: 'button', class: 'tab', onclick: () => showTab('list') }, icon('list'), h('span', { text: 'List' }));
     els.tabShop = h('button', { type: 'button', class: 'tab', onclick: () => showTab('shop') }, icon('cart'), h('span', { text: 'Shop' }), els.tabBadge = h('span', { class: 'badge' }));
-    const tabs = h('nav', { class: 'tabs', 'aria-label': 'Sections' }, els.tabList, els.tabShop);
+    const tabs = h('nav', { class: 'tabs', 'aria-label': 'Sections' }, els.tabList, els.tabShop, els.finishBtn);
     root.replaceChildren(els.listView, els.shopView, tabs);
     showTab(trip ? 'shop' : ui.tab);
   }
@@ -165,6 +164,7 @@
     els.listView.hidden = t !== 'list'; els.shopView.hidden = t !== 'shop';
     els.tabList.setAttribute('aria-current', t === 'list' ? 'page' : 'false');
     els.tabShop.setAttribute('aria-current', t === 'shop' ? 'page' : 'false');
+    els.finishBtn.hidden = t !== 'shop';
     window.scrollTo(0, 0);
     render(true);
   }
@@ -254,7 +254,7 @@
       ? h('button', { type: 'button', class: 'pill', text: 'Restore', onclick: () => { Store.change({ type: 'set', itemId: i.id, field: 'archived', value: false }); toast('Restored ' + i.item); } })
       : h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Need ' + i.item,
           onclick: () => Store.change({ type: 'set', itemId: i.id, field: 'need', value: !on }) }, h('span', { class: 'knob' }));
-    return h('div', { class: 'row' + (archived ? ' archived' : '') },
+    return h('div', { class: 'row' + (archived ? ' archived' : on ? ' on' : ' off') },
       h('button', { type: 'button', class: 'row-main', onclick: () => openItem(i) },
         h('span', { class: 'name', text: i.item }), sub ? h('span', { class: 'meta', text: sub }) : null),
       ctrl);
@@ -266,7 +266,7 @@
     const inTrip = id => trip && (trip.lines[id] || trip.added.includes(id));
     return v.items.filter(i => (isOn(i.need) && !isOn(i.archived)) || inTrip(i.id));
   }
-  function shopEditing() { const a = document.activeElement; return !!(a && els.shopList && els.shopList.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT')); }
+  function shopEditing() { const a = document.activeElement; return !!(a && a !== els.quick && els.shopList && els.shopList.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT')); }
   // quantity for a line: what you set in the store, else the list's quantity, else 1
   function qtyOf(i, l) { return l && isNum(l.qty) && Number(l.qty) > 0 ? Number(l.qty) : (isNum(i.qty) && Number(i.qty) > 0 ? Number(i.qty) : 1); }
   function lineTotal(i, l) { const p = priceOf(l); return p == null ? 0 : Math.round(p * qtyOf(i, l) * 100) / 100; }
@@ -339,15 +339,15 @@
     // no aisle first (easy to forget), then aisles in store order, then what's already in the cart
     const order = aisleOrder(v).filter(a => a !== 'Other');
     order.unshift('Other');
-    const out = [];
+    const todo = [];
     order.forEach(a => {
       const rows = items.filter(i => !got(i) && aisleOf(i) === a).sort(bySort);
-      if (rows.length) out.push(h('section', { class: 'group' }, h('h2', { text: a === 'Other' ? 'No aisle' : a }), h('div', { class: 'card' }, rows.map(i => shopRow(i, v)))));
+      if (rows.length) todo.push(h('section', { class: 'group' }, h('h2', { text: a === 'Other' ? 'No aisle' : a }), h('div', { class: 'card' }, rows.map(i => shopRow(i, v)))));
     });
+    if (!todo.length) todo.push(h('div', { class: 'empty' }, h('p', { text: items.length ? 'Everything is in the cart.' : 'Nothing on the list. Switch items on in List, or add one above.' })));
     const inCart = items.filter(got).sort((a, b) => (order.indexOf(aisleOf(a)) - order.indexOf(aisleOf(b))) || bySort(a, b));
-    if (inCart.length) out.push(h('section', { class: 'group cart' }, h('h2', { text: 'In cart (' + inCart.length + ')' }), h('div', { class: 'card' }, inCart.map(i => shopRow(i, v)))));
-    if (!out.length) out.push(h('div', { class: 'empty' }, h('p', { text: 'Nothing on the list. Switch items on in List, or add one below.' })));
-    els.shopList.replaceChildren(...out);
+    els.shopList.replaceChildren(els.quickForm, h('div', { class: 'todo' }, todo),
+      inCart.length ? h('section', { class: 'group cart' }, h('h2', { text: 'In cart (' + inCart.length + ')' }), h('div', { class: 'card' }, inCart.map(i => shopRow(i, v)))) : h('div', { class: 'cart-empty' }));
     updateShopTotals();
   }
 
@@ -359,7 +359,14 @@
     const total = got.reduce((s, i) => s + lineTotal(i, lines[i.id]), 0);
     els.shopTotal.textContent = money(total);
     els.shopCount.textContent = got.length + ' of ' + items.length + ' in cart';
-    els.shopProgress.firstChild.style.width = (items.length ? Math.round(got.length / items.length * 100) : 0) + '%';
+    els.shopProgress.setAttribute('aria-label', got.length + ' of ' + items.length + ' in cart');
+    if (items.length > 24) {
+      let bar = els.shopProgress.querySelector('progress');
+      if (!bar) { bar = h('progress', { class: 'solid', 'aria-hidden': 'true' }); els.shopProgress.replaceChildren(bar); }
+      bar.max = items.length; bar.value = got.length;
+    } else {
+      els.shopProgress.replaceChildren(...items.map((_, n) => h('span', { class: 'pseg' + (n < got.length ? ' done' : n === got.length ? ' current' : '') })));
+    }
     els.finishBtn.textContent = 'Finish trip · ' + money(total);
     els.finishBtn.disabled = !trip;
     els.discard.hidden = !trip;
@@ -728,6 +735,10 @@
   });
   if (Store.connected) { buildMain(); Store.sync(); } else buildSetup();
   setInterval(() => { if (document.visibilityState === 'visible' && Store.connected) Store.sync(); }, 30000);
+  // While typing, hide the tab bar so the keyboard leaves room for the row being edited (CSS limits this to short screens).
+  const isField = el => el && (el.tagName === 'INPUT' || el.tagName === 'SELECT') && !el.closest('.sheet');
+  document.addEventListener('focusin', e => { if (isField(e.target)) document.body.classList.add('typing'); });
+  document.addEventListener('focusout', () => setTimeout(() => { if (!isField(document.activeElement)) document.body.classList.remove('typing'); }, 0));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Store.connected) Store.sync(); });
   window.addEventListener('online', () => { if (Store.connected) Store.sync(); });
 

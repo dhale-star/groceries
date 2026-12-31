@@ -4,6 +4,17 @@ Versions follow MAJOR.MINOR.PATCH. The app version lives in two places that must
 `APP_VERSION` in `app.js` and `VERSION` in `sw.js`. The backend has its own `VERSION` in `apps-script/Code.gs`.
 Each release gets a commit message starting with the version (e.g. `app 1.1.0: shopping mode`) and a GitHub tag.
 
+## App 1.4.0 (2026-12-31)
+- Dark look shared with Wellness and Training: dark colours, numbers in a fixed-width font, no gradients or blur,
+  every button at least 44 px, room kept for the camera, rounded corners and the home bar on all four sides.
+- Shop: smaller header (store, total, progress strip, count, sync state, Discard trip). "Add something" sits at the top of
+  the list. Finish trip lives in the bottom bar next to List and Shop. A new store name gets its own row.
+  The progress strip shows one segment per item, or one solid bar above 24 items.
+- List: items you need are bright, the rest are dimmed.
+- Open Duo, landscape and other screens 600 px or wider: two columns (Shop puts Add and In cart beside the list).
+- While typing on a short screen the bottom bar hides so the keyboard leaves room for the row.
+- Status bar and home-screen colours match the dark look.
+
 ## App 1.3.0 + Backend 1.4.0 (2026-12-31)
 - Fix: a priced item no longer jumps into "In cart" while you're changing its quantity. An item whose details are
   open stays in place; it moves when you close its details or start on another item. Tapping the circle still moves it at once.
